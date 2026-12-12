@@ -31,17 +31,27 @@ class TestManagers(unittest.TestCase):
             store = SettingsStore(Path(tmp))
             store.settings.top_offset_px = 32
             store.settings.visualizer_style = "wave"
-            store.settings.widget_notes = False
+            self.assertFalse(store.settings.ambient_glow)
+            self.assertEqual(store.settings.glass_opacity, 1.0)
+            store.settings.widget_notes = True
+            store.settings.glass_opacity = 0.8
+            store.settings.ambient_glow = True
             store.save()
 
             reloaded = SettingsStore(Path(tmp))
             self.assertEqual(reloaded.settings.top_offset_px, 32)
             self.assertEqual(reloaded.settings.visualizer_style, "wave")
-            self.assertFalse(reloaded.settings.widget_notes)
+            self.assertTrue(reloaded.settings.ambient_glow)
+            self.assertEqual(reloaded.settings.glass_opacity, 0.8)
+            self.assertTrue(reloaded.settings.widget_notes)
 
             reloaded.reset()
             self.assertEqual(reloaded.settings.top_offset_px, 0)
-            self.assertTrue(reloaded.settings.widget_notes)
+            self.assertFalse(reloaded.settings.ambient_glow)
+            self.assertEqual(reloaded.settings.glass_opacity, 1.0)
+            self.assertFalse(reloaded.settings.show_downloads_banner)
+            enabled = [k for k, v in reloaded.settings.to_dict().items() if k.startswith("widget_") and v]
+            self.assertEqual(enabled, ["widget_music"])
 
     def test_notes_and_tasks_persistence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +113,13 @@ class TestManagers(unittest.TestCase):
             st1 = mon.poll()
             self.assertTrue(st1.active)
             self.assertEqual(st1.filename, "ubuntu.iso")
+
+            part.write_bytes(b"b" * 2048)
+            self.assertEqual(mon.poll(rescan=False).size_bytes, 2048)
+            part.unlink()
+            (dl_dir / "next.part").touch()
+            self.assertFalse(mon.poll(rescan=False).active)
+            self.assertTrue(mon.poll().active)
 
             # Fake /sys/class/power_supply/BAT0
             ps = Path(tmp) / "power_supply" / "BAT0"

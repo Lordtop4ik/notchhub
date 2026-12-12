@@ -35,9 +35,15 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         systemHUD.brightnessTriggerProvider = { [weak settings] in
             settings?.brightnessHUDTrigger ?? .manualOnly
         }
+        permissions.onAccessibilityGranted = { [weak media] in media?.refreshAfterPermissionGranted() }
+        state.onExpand = { [weak settings] in settings?.playFeedback() }
         settings.onLanguageChanged = { [weak self] lang in
             self?.settingsWindow?.title = lang.t("NotchHub Settings", "Настройки NotchHub")
         }
+        settings.onDownloadsChanged = { [weak self] enabled in
+            self?.updateDownloads(enabled, interactive: true)
+        }
+        if settings.liveDownloads { updateDownloads(true, interactive: false) }
         setupStatusBarItem()
         windowController = NotchWindowController(
             state: state,
@@ -57,10 +63,35 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         )
 
-        // Always scan permissions on launch/reinstall — if core Accessibility is missing, open the interactive setup window
-        permissions.refresh()
-        if !permissions.accessibilityGranted || !UserDefaults.standard.bool(forKey: "nh.hasCompletedOnboarding") {
+        if !UserDefaults.standard.bool(forKey: "nh.hasCompletedOnboarding") {
             openOnboardingWindow()
+        }
+    }
+
+    private func updateDownloads(_ enabled: Bool, interactive: Bool) {
+        guard enabled else {
+            downloads.stopMonitoring()
+            return
+        }
+        downloads.startMonitoring { [weak self] in
+            guard let self else { return }
+            settings.liveDownloads = false
+            guard interactive, let window = settingsWindow, window.isVisible else { return }
+            let lang = settings.language
+            let alert = NSAlert()
+            alert.messageText = lang.t("Downloads unavailable", "Нет доступа к загрузкам")
+            alert.informativeText = lang.t(
+                "Check Files and Folders in System Settings, then enable download tracking again.",
+                "Проверьте доступ в разделе «Файлы и папки» настроек macOS и включите отслеживание снова."
+            )
+            alert.addButton(withTitle: lang.t("Close", "Закрыть"))
+            alert.addButton(withTitle: lang.t("System Settings", "Настройки macOS"))
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertSecondButtonReturn,
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
         }
     }
 
@@ -92,11 +123,11 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func openNook() {
-        state.expand(tab: .nook, haptic: settings.hapticFeedback)
+        state.expand(tab: .nook)
     }
 
     @objc private func openTray() {
-        state.expand(tab: .tray, haptic: settings.hapticFeedback)
+        state.expand(tab: .tray)
     }
 
     @objc private func openSettingsWindow() {
@@ -126,6 +157,14 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 tray: tray,
                 onOpenOnboarding: { [weak self] in
                     self?.openOnboardingWindow()
+                },
+                onEnableMirror: { [weak self] in
+                    self?.permissions.requestCamera()
+                },
+                onEnableCalendar: { [weak self] in
+                    self?.permissions.requestCalendar {
+                        self?.calendar.markAccessGranted()
+                    }
                 }
             )
         )
@@ -144,12 +183,16 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 470),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
+            styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "NotchHub Permissions"
+        window.title = "NotchHub"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.appearance = NSAppearance(named: .darkAqua)
         window.center()
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
@@ -159,21 +202,29 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentView = NSHostingView(
             rootView: OnboardingView(
                 permissions: permissions,
-                accentColor: settings.accentTheme.color,
-                onAccessibilityGranted: { [weak self] in
-                    self?.media.refreshAfterPermissionGranted()
-                },
-                onCalendarGranted: { [weak self] in
-                    self?.calendar.markAccessGranted()
-                },
-                onFinish: { [weak window] in
+                language: Bindable(settings).language,
+                returningToSettings: settingsWindow?.isVisible == true,
+                onFinish: { [weak self, weak window] in
+                    guard let self else { return }
                     window?.close()
+                    if let settingsWindow, settingsWindow.isVisible {
+                        settingsWindow.makeKeyAndOrderFront(nil)
+                    } else {
+                        state.previewAfterSetup(tab: settings.enableNookTab ? .nook : .tray)
+                    }
                 }
             )
         )
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         self.onboardingWindow = window
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === onboardingWindow else { return }
+        UserDefaults.standard.set(true, forKey: "nh.hasCompletedOnboarding")
+        permissions.stopLivePolling()
+        onboardingWindow = nil
     }
 
     @objc private func quitApp() {

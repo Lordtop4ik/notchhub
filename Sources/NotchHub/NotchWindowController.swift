@@ -22,6 +22,14 @@ final class NotchPanel: NSPanel {
     }
 }
 
+struct DropDestination {
+    var dualZone = false
+
+    func zone(at x: CGFloat, midpoint: CGFloat) -> NotchDropZone {
+        dualZone && x >= midpoint ? .airdrop : .tray
+    }
+}
+
 private final class NotchDropContainerView: NSView {
     private let state: NotchState
     private let tray: FileTrayManager
@@ -56,18 +64,22 @@ private final class NotchDropContainerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func computeDropZone(for sender: any NSDraggingInfo) -> NotchDropZone {
-        guard state.isDropPopupActive && !state.isExpanded else { return .tray }
-        let localPoint = convert(sender.draggingLocation, from: nil)
-        return localPoint.x >= bounds.midX ? .airdrop : .tray
+    // A mouse-up monitor may dismiss the visual popup before AppKit
+    // delivers performDragOperation. Keep routing tied to the drag session.
+    private var destination = DropDestination()
+
+    private func dropZone(_ sender: any NSDraggingInfo) -> NotchDropZone {
+        let point = convert(sender.draggingLocation, from: nil)
+        return destination.zone(at: point.x, midpoint: bounds.midX)
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard !state.isDraggingOut else { return [] }
+        destination = DropDestination(dualZone: settings.dualZoneDropPopup && !state.isExpanded)
         state.isDraggingOver = true
-        if !state.isExpanded && settings.dualZoneDropPopup {
+        if destination.dualZone {
             state.openDropPopup()
-            state.hoveredDropZone = computeDropZone(for: sender)
+            state.hoveredDropZone = dropZone(sender)
         } else {
             state.expand(tab: .tray)
         }
@@ -76,34 +88,29 @@ private final class NotchDropContainerView: NSView {
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard !state.isDraggingOut else { return [] }
-        if state.isDropPopupActive && !state.isExpanded {
-            state.hoveredDropZone = computeDropZone(for: sender)
-        } else if !state.isExpanded {
-            if settings.dualZoneDropPopup {
-                state.openDropPopup()
-                state.hoveredDropZone = computeDropZone(for: sender)
-            } else {
-                state.expand(tab: .tray)
-            }
+        if destination.dualZone {
+            state.hoveredDropZone = dropZone(sender)
         }
         return .copy
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
         guard !state.isDraggingOut else { return }
+        destination = DropDestination()
         state.closeDropPopup()
         state.collapseIfUnpinned()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
         guard !state.isDraggingOut else { return }
-        state.isDraggingOver = false
-        state.hoveredDropZone = .none
+        destination = DropDestination()
+        state.closeDropPopup()
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard !state.isDraggingOut else { return false }
-        let targetZone = computeDropZone(for: sender)
+        let targetZone = dropZone(sender)
+        destination = DropDestination()
         state.closeDropPopup()
         let pasteboard = sender.draggingPasteboard
         var handled = false
@@ -113,7 +120,7 @@ private final class NotchDropContainerView: NSView {
             forClasses: [NSFilePromiseReceiver.self],
             options: nil
         ) as? [NSFilePromiseReceiver], !receivers.isEmpty {
-            let destDir = tray.dropStorageDirectory
+            let destDir = targetZone == .airdrop ? FileManager.default.temporaryDirectory : tray.dropStorageDirectory
             for receiver in receivers {
                 receiver.receivePromisedFiles(
                     atDestination: destDir,
@@ -150,20 +157,12 @@ private final class NotchDropContainerView: NSView {
             handled = true
         }
 
-        // 3. Fallback: raw PNG or TIFF image data
+        // A raw screenshot has no file URL yet. Route it before adding anything to Tray.
         if !handled {
-            if let pngData = pasteboard.data(forType: .png),
-               let savedURL = tray.saveImageData(pngData, preferredExtension: "png") {
-                if targetZone == .airdrop {
-                    tray.shareViaAirDrop([savedURL])
-                } else {
-                    state.expand(tab: .tray)
-                }
-                handled = true
-            } else if let tiffData = pasteboard.data(forType: .tiff),
-                      let bitmap = NSBitmapImageRep(data: tiffData),
-                      let pngData = bitmap.representation(using: .png, properties: [:]),
-                      let savedURL = tray.saveImageData(pngData, preferredExtension: "png") {
+            let png = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff).flatMap {
+                NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
+            }
+            if let png, let savedURL = tray.saveImageData(png, addToTray: targetZone == .tray) {
                 if targetZone == .airdrop {
                     tray.shareViaAirDrop([savedURL])
                 } else {
@@ -609,8 +608,8 @@ final class NotchWindowController {
 
     private func expandedHitRect(on screen: NSScreen) -> NSRect {
         let w = currentExpandedWidth
-        let compactTray = currentActiveTab == .tray && !(settings.liveDownloads && (downloads.isDownloading || downloads.recentCompletedFile != nil))
-        let h = state.isDropPopupActive || compactTray ? state.dropPopupHeight : state.expandedHeight
+        let hasBanner = settings.liveDownloads && (downloads.isDownloading || downloads.recentCompletedFile != nil)
+        let h = state.panelHeight(tab: currentActiveTab, hasDownloadBanner: hasBanner)
         return NSRect(
             x: screen.frame.midX - w / 2,
             y: screen.frame.maxY - h,
@@ -700,6 +699,7 @@ final class NotchWindowController {
         if state.isShowingAnyExpandedUI {
             state.isHoveringLeftArtwork = false
             if expandedHitRect(on: screen).contains(location) {
+                state.finishPreview()
                 panel.ignoresMouseEvents = false
                 state.isHoveringNotch = true
             } else {

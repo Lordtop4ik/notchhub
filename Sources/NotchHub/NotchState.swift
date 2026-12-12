@@ -25,6 +25,8 @@ enum NotchDropZone: Equatable {
 @MainActor
 @Observable
 final class NotchState {
+    var onExpand: (() -> Void)?
+    private var previewTask: Task<Void, Never>?
     var isExpanded: Bool = false
     var isHoveringNotch: Bool = false
     var isHoveringLeftArtwork: Bool = false
@@ -47,6 +49,12 @@ final class NotchState {
     var closedHeight: CGFloat = 32
     var expandedWidth: CGFloat = 940
     var expandedHeight: CGFloat = 186
+
+    func panelHeight(tab: NotchTab, hasDownloadBanner: Bool) -> CGFloat {
+        if isDropPopupActive || (tab == .tray && !hasDownloadBanner) { return dropPopupHeight }
+        // Keep the Nook viewport and its artwork margins intact below the banner.
+        return expandedHeight + (tab == .nook && hasDownloadBanner ? 28 : 0)
+    }
     var dropPopupWidth: CGFloat { min(max(640, minimumHeaderClearanceWidth), expandedWidth) }
     var dropPopupHeight: CGFloat { max(32, closedHeight) + 124 }
 
@@ -102,7 +110,7 @@ final class NotchState {
         } else {
             targetTab = .nook
         }
-        expand(tab: targetTab, haptic: settings.hapticFeedback)
+        expand(tab: targetTab)
     }
 
     func openDropPopup() {
@@ -126,7 +134,23 @@ final class NotchState {
         hoverOpenTask = nil
     }
 
-    func expand(tab: NotchTab? = nil, haptic: Bool = false) {
+    func previewAfterSetup(tab: NotchTab) {
+        expand(tab: tab)
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self else { return }
+            self.previewTask = nil
+            if !self.isHoveringNotch { self.collapseIfUnpinned() }
+        }
+    }
+
+    func finishPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+    }
+
+    func expand(tab: NotchTab? = nil) {
         hoverOpenTask?.cancel()
         hoverOpenTask = nil
         isDropPopupActive = false
@@ -138,16 +162,14 @@ final class NotchState {
         }
         if !isExpanded {
             isExpanded = true
-            if haptic {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-            }
+            onExpand?()
         }
     }
 
     func collapseIfUnpinned() {
         hoverOpenTask?.cancel()
         hoverOpenTask = nil
-        guard !isPinned, !isDraggingOver, !isDraggingOut else { return }
+        guard previewTask == nil, !isPinned, !isDraggingOver, !isDraggingOut else { return }
         isDropPopupActive = false
         hoveredDropZone = .none
         if isExpanded {
@@ -156,6 +178,7 @@ final class NotchState {
     }
 
     func collapseImmediately() {
+        finishPreview()
         hoverOpenTask?.cancel()
         hoverOpenTask = nil
         isPinned = false

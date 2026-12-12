@@ -57,19 +57,6 @@ final class CalendarManager {
         loadEvents(for: day.date)
     }
 
-    func requestAccess() {
-        eventStore = EKEventStore()
-        eventStore.requestFullAccessToEvents { [weak self] granted, _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.hasCalendarAccess = granted
-                if granted {
-                    self.loadEvents(for: self.selectedDate)
-                }
-            }
-        }
-    }
-
     func markAccessGranted() {
         eventStore = EKEventStore()
         hasCalendarAccess = true

@@ -49,6 +49,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>NotchHub shows download speed and progress in the notch while tracking is enabled.</string>
     <key>NSCameraUsageDescription</key>
     <string>NotchHub uses the camera for the Mirror widget inside the notch.</string>
     <key>NSCalendarsUsageDescription</key>

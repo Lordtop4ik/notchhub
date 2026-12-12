@@ -44,7 +44,7 @@ struct NookTabView: View {
                             TimerWidgetView(
                                 timerManager: timerManager,
                                 accentColor: accentColor,
-                                hapticEnabled: settings.hapticFeedback
+                                onStepFeedback: settings.playFeedback
                             )
                         }
                         if settings.showTasksWidget {
@@ -125,10 +125,8 @@ struct NookTabView: View {
                                 .offset(x: 4, y: 4)
                         }
                     }
-                    .shadow(
-                        color: (settings.ambientGlow && media.isPlaying) ? glowColor.opacity(0.35) : .clear,
-                        radius: 10
-                    )
+                    .artworkGlow(media.artwork, cornerRadius: 13,
+                                 enabled: settings.ambientGlow && media.isPlaying && isNotchExpanded)
                 }
                 .buttonStyle(.plain)
 
@@ -304,12 +302,9 @@ struct NookTabView: View {
                     Image(systemName: "calendar")
                         .font(.system(size: 15))
                         .foregroundStyle(.white.opacity(0.38))
-                    Button("Connect Calendar") {
-                        calendar.requestAccess()
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .buttonStyle(.plain)
+                    Text("Check Calendar access in Settings")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if calendar.eventsForSelectedDay.isEmpty {
@@ -464,7 +459,7 @@ private struct NotesWidgetView: View {
 private struct TimerWidgetView: View {
     @Bindable var timerManager: TimerManager
     let accentColor: Color
-    let hapticEnabled: Bool
+    let onStepFeedback: () -> Void
 
     var body: some View {
         Group {
@@ -491,7 +486,8 @@ private struct TimerWidgetView: View {
                         suffix: "h",
                         accentColor: accentColor
                     ) { delta in
-                        timerManager.adjustHours(by: delta, haptic: hapticEnabled)
+                        timerManager.adjustHours(by: delta)
+                        onStepFeedback()
                     }
 
                     Text(":")
@@ -504,7 +500,8 @@ private struct TimerWidgetView: View {
                         suffix: "m",
                         accentColor: accentColor
                     ) { delta in
-                        timerManager.adjustMinutes(by: delta, haptic: hapticEnabled)
+                        timerManager.adjustMinutes(by: delta)
+                        onStepFeedback()
                     }
 
                     Text(":")
@@ -517,7 +514,8 @@ private struct TimerWidgetView: View {
                         suffix: "s",
                         accentColor: accentColor
                     ) { delta in
-                        timerManager.adjustSeconds(by: delta, haptic: hapticEnabled)
+                        timerManager.adjustSeconds(by: delta)
+                        onStepFeedback()
                     }
                 }
                 .mask(

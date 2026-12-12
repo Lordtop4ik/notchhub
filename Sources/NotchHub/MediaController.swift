@@ -48,6 +48,8 @@ final class MediaController {
     private var lastArtworkDataHash: Int = 0
     private var lastArtworkURLString: String?
     private var lastArtworkLookupKey: String?
+    private var artworkRetryAfter: Date?
+    private var artworkLookupTask: Task<Void, Never>?
     private var lastMusicArtworkTrackKey: String?
     private var lastBrowserQueryAt: Date = .distantPast
     private enum PlayerPause { case none, requested, confirmed }
@@ -270,7 +272,7 @@ final class MediaController {
         self.hasActiveTrack = true
 
         if let data = snap.artworkData, !data.isEmpty {
-            let hash = data.count ^ ((data.first.map(Int.init) ?? 0) << 16) ^ ((data.last.map(Int.init) ?? 0) << 8)
+            let hash = data.hashValue
             if hash != lastArtworkDataHash || clientChanged || trackChanged || artwork == nil {
                 lastArtworkDataHash = hash
                 lastArtworkURLString = nil
@@ -290,6 +292,10 @@ final class MediaController {
                       let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
                 self.artwork = NSWorkspace.shared.icon(forFile: appURL.path)
             }
+        }
+
+        if bid == Self.yandexID, snap.artworkData?.isEmpty != false, !snap.title.isEmpty {
+            lookupMultiProviderArtwork(query: "\(snap.artist) \(snap.title)", preferYandexAPI: true)
         }
 
         if Date() >= manualPauseCooldownUntil {
@@ -723,7 +729,7 @@ final class MediaController {
                     fallbackIcon: appIcon,
                     clearCurrentArtworkOnStart: trackChanged
                 )
-            } else if trackChanged, let appIcon {
+            } else if lastArtworkLookupKey == nil, self.artwork == nil, let appIcon {
                 self.artwork = appIcon
             }
             return
@@ -767,7 +773,7 @@ final class MediaController {
 
         if let browserInfo = scriptableBrowsers[bundleID] {
             Task.detached(priority: .utility) { [weak self] in
-                let tab = Self.queryBrowserTab(appName: browserInfo.appName, isSafari: browserInfo.isSafari)
+                let tab = Self.queryBrowserTab(bundleID: bundleID, appName: browserInfo.appName, isSafari: browserInfo.isSafari)
                 await MainActor.run {
                     guard let self, !self.isMediaRemoteActive, self.activeBundleID == bundleID,
                           self.isPlaying, self.source == .browser || self.source == .youtube else { return }
@@ -1015,7 +1021,12 @@ final class MediaController {
         clearCurrentArtworkOnStart: Bool = false
     ) {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, (key != lastArtworkLookupKey || self.artwork == nil) else { return }
+        guard !key.isEmpty else { return }
+        if key == lastArtworkLookupKey {
+            guard let retry = artworkRetryAfter, Date() >= retry else { return }
+        }
+        artworkLookupTask?.cancel()
+        artworkRetryAfter = nil
         lastArtworkLookupKey = key
         if let cached = coverCache.object(forKey: key as NSString) {
             self.artwork = cached
@@ -1027,43 +1038,29 @@ final class MediaController {
             self.artwork = fallbackIcon
         }
 
-        Task.detached(priority: .utility) { [weak self] in
-            var imageURLString: String?
-            var providerName = "none"
-
-            // 1. Yandex Music public search API (exact coverUri match for Yandex tracks incl. Russian/CIS)
-            if preferYandexAPI, let yandexArt = await Self.fetchYandexMusicArtworkURL(query: key) {
-                imageURLString = yandexArt
-                providerName = "yandex"
-            }
-
-            // 2. iTunes Search API (300x300bb)
-            if imageURLString == nil, let itunesArt = await Self.fetchITunesArtworkURL(query: key) {
-                imageURLString = itunesArt
-                providerName = "itunes"
-            }
-
-            // 3. Deezer Public API (cover_medium)
-            if imageURLString == nil, let deezerArt = await Self.fetchDeezerArtworkURL(query: key) {
-                imageURLString = deezerArt
-                providerName = "deezer"
-            }
-
-            guard let urlStr = imageURLString,
-                  let artURL = URL(string: urlStr),
-                  let (imgData, _) = try? await URLSession.shared.data(from: artURL),
-                  let img = NSImage(data: imgData) else {
-                NotchLogger.log("Artwork", "no cover found for '\(key)' (lastProvider=\(providerName))")
+        artworkLookupTask = Task { [weak self] in
+            let providers = preferYandexAPI ? ["yandex", "itunes", "deezer"] : ["itunes", "deezer"]
+            for provider in providers {
+                guard !Task.isCancelled, self?.lastArtworkLookupKey == key else { return }
+                let candidate: String?
+                switch provider {
+                case "yandex": candidate = await Self.fetchYandexMusicArtworkURL(query: key)
+                case "itunes": candidate = await Self.fetchITunesArtworkURL(query: key)
+                default: candidate = await Self.fetchDeezerArtworkURL(query: key)
+                }
+                guard let candidate, let url = URL(string: candidate),
+                      let (data, response) = try? await URLSession.shared.data(from: url),
+                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      let image = NSImage(data: data), image.isValid else { continue }
+                guard !Task.isCancelled, let self, self.lastArtworkLookupKey == key else { return }
+                self.coverCache.setObject(image, forKey: key as NSString)
+                self.artwork = image
+                NotchLogger.log("Artwork", "loaded cover via \(provider)")
                 return
             }
-
-            NotchLogger.log("Artwork", "loaded cover for '\(key)' via \(providerName)")
-            await MainActor.run {
-                self?.coverCache.setObject(img, forKey: key as NSString)
-                if self?.lastArtworkLookupKey == key {
-                    self?.artwork = img
-                }
-            }
+            guard !Task.isCancelled, self?.lastArtworkLookupKey == key else { return }
+            self?.artworkRetryAfter = Date().addingTimeInterval(30)
+            NotchLogger.log("Artwork", "no cover available, waiting before retry")
         }
     }
 
@@ -1333,7 +1330,7 @@ final class MediaController {
                 return ""
             end tell
             """
-            let res = Self.runQuery(script)
+            let res = Self.runQuery(script, bundleID: "com.apple.Music")
             if res == "OK", let img = NSImage(contentsOfFile: tempPath) {
                 await MainActor.run {
                     if self?.lastMusicArtworkTrackKey == trackKey {
@@ -2306,7 +2303,7 @@ final class MediaController {
         let url: String
     }
 
-    private nonisolated static func queryBrowserTab(appName: String, isSafari: Bool) -> BrowserTabSnapshot? {
+    private nonisolated static func queryBrowserTab(bundleID: String, appName: String, isSafari: Bool) -> BrowserTabSnapshot? {
         let script: String
         if isSafari {
             script = """
@@ -2327,7 +2324,7 @@ final class MediaController {
             end tell
             """
         }
-        guard let output = runQuery(script) else { return nil }
+        guard let output = runQuery(script, bundleID: bundleID) else { return nil }
         let parts = output.components(separatedBy: "|||")
         guard parts.count >= 2 else { return nil }
         return BrowserTabSnapshot(title: parts[0], url: parts[1])
@@ -2374,7 +2371,7 @@ final class MediaController {
             return st & "|||" & trName & "|||" & trArtist & "|||" & trAlbum & "|||" & trPos & "|||" & trDur & "|||" & trArt
         end tell
         """
-        return parseSnapshot(runQuery(script))
+        return parseSnapshot(runQuery(script, bundleID: "com.spotify.client"))
     }
 
     private nonisolated static func queryMusic() -> TrackSnapshot? {
@@ -2390,10 +2387,15 @@ final class MediaController {
             return st & "|||" & trName & "|||" & trArtist & "|||" & trAlbum & "|||" & trPos & "|||" & trDur & "|||"
         end tell
         """
-        return parseSnapshot(runQuery(script))
+        return parseSnapshot(runQuery(script, bundleID: "com.apple.Music"))
     }
 
-    private nonisolated static func runQuery(_ script: String) -> String? {
+    private nonisolated static func runQuery(_ script: String, bundleID: String) -> String? {
+        // Background metadata queries must never initiate an Automation prompt.
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
+        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
+            return nil
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]

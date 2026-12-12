@@ -32,31 +32,59 @@ final class DownloadMonitor {
         !activeDownloads.isEmpty
     }
 
-    private var pollTask: Task<Void, Never>?
+    private var monitorTask: Task<Void, Never>?
     private var completedClearTask: Task<Void, Never>?
+    private var session = UUID()
 
-    init() {
-        startMonitoring()
+    func stopMonitoring() {
+        session = UUID()
+        monitorTask?.cancel()
+        monitorTask = nil
+        completedClearTask?.cancel()
+        activeDownloads = []
+        recentCompletedFile = nil
     }
 
-    func startMonitoring() {
-        pollTask?.cancel()
-        let downloadsURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
-
-        pollTask = Task.detached(priority: .utility) { [weak self] in
+    func startMonitoring(in folder: URL = .downloadsDirectory, onFailure: @escaping @MainActor () -> Void) {
+        stopMonitoring()
+        let current = session
+        monitorTask = Task.detached(priority: .utility) { [weak self] in
+            // Match FSEvents and directory listings even for symlinks such as /var.
+            let directory = realpath(folder.path, nil).map { buffer in
+                defer { free(buffer) }
+                return URL(filePath: String(cString: buffer), directoryHint: .isDirectory)
+            } ?? folder
+            guard let source = DownloadEvents(directory: directory) else {
+                await MainActor.run { if self?.session == current { onFailure() } }
+                return
+            }
             var scanner = Scanner()
-            while !Task.isCancelled {
-                if let snapshot = scanner.scan(at: downloadsURL, now: Date()) {
-                    await MainActor.run { [weak self] in
-                        guard let self, !Task.isCancelled else { return }
-                        if self.activeDownloads != snapshot.active {
-                            self.activeDownloads = snapshot.active
-                        }
-                        if let file = snapshot.completed { self.markCompleted(file) }
+            var tick: Task<Void, Never>?
+            defer { tick?.cancel(); withExtendedLifetime(source) {} }
+            for await event in source.events {
+                guard !Task.isCancelled else { break }
+                let changes: Set<String>?
+                switch event {
+                case .rescan: changes = nil
+                case .changed(let paths): changes = paths
+                case .sample: changes = []
+                }
+                guard let snapshot = scanner.scan(at: directory, now: Date(), changes: changes) else {
+                    await MainActor.run { if self?.session == current { onFailure() } }
+                    return
+                }
+                await MainActor.run {
+                    guard let self, self.session == current else { return }
+                    if self.activeDownloads != snapshot.active { self.activeDownloads = snapshot.active }
+                    if let file = snapshot.completed { self.markCompleted(file) }
+                }
+                tick?.cancel()
+                if !snapshot.active.isEmpty {
+                    tick = Task { [continuation = source.continuation] in
+                        try? await Task.sleep(for: .milliseconds(600))
+                        if !Task.isCancelled { continuation.yield(.sample) }
                     }
                 }
-                try? await Task.sleep(for: .milliseconds(600))
             }
         }
     }
@@ -115,15 +143,43 @@ final class DownloadMonitor {
         private var samples: [String: Sample] = [:]
         private let idleTimeout: TimeInterval = 5
 
-        mutating func scan(at directory: URL, now: Date) -> (active: [ActiveDownload], completed: URL?)? {
-            guard let entries = try? FileManager.default.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { return nil }
+        // A nil change set means initial discovery or recovery after dropped events.
+        // Otherwise only touch changed top-level items and active downloads.
+        mutating func scan(at directory: URL, now: Date, changes: Set<String>? = nil)
+            -> (active: [ActiveDownload], completed: URL?)? {
+            let entries: [URL]
+            var next: [String: Sample] = [:]
+            if let changes, !changes.contains(directory.path) {
+                let prefix = directory.path + "/"
+                var candidates = Set<String>(samples.compactMap { key, sample in
+                    guard let growth = sample.lastGrowth else { return nil }
+                    return sample.date.timeIntervalSince(growth) < idleTimeout ? key : nil
+                })
+                for path in changes where path.hasPrefix(prefix) {
+                    guard let name = path.dropFirst(prefix.count).split(separator: "/").first,
+                          !name.hasPrefix(".") else { continue }
+                    let key = prefix + name
+                    candidates.insert(key)
+                    if key.hasSuffix(".aria2") { candidates.insert(String(key.dropLast(6))) }
+                    if samples[key + ".aria2"] != nil { candidates.insert(key + ".aria2") }
+                }
+                for key in candidates where inProgressExtensions.contains((key as NSString).pathExtension.lowercased()) {
+                    candidates.insert((key as NSString).deletingPathExtension)
+                }
+                next = samples.filter { !candidates.contains($0.key) &&
+                    ($0.value.lastGrowth != nil || now.timeIntervalSince($0.value.date) < idleTimeout) }
+                entries = candidates.compactMap { path in
+                    FileManager.default.fileExists(atPath: path) ? URL(filePath: path, directoryHint: .inferFromPath) : nil
+                }
+            } else {
+                guard let all = try? FileManager.default.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                ) else { return nil }
+                entries = all.map { directory.appending(path: $0.lastPathComponent, directoryHint: .inferFromPath) }
+            }
 
             var active: [ActiveDownload] = []
-            var next: [String: Sample] = [:]
             var completed: URL?
             let paths = Set(entries.map(\.path))
             for url in entries {
@@ -175,7 +231,7 @@ final class DownloadMonitor {
             }
 
             // Only a matching final file counts as completion. Deleting a partial file is cancellation.
-            for (key, sample) in samples where sample.lastGrowth != nil && !paths.contains(key) {
+            for (key, sample) in samples where sample.lastGrowth != nil && next[key] == nil && !paths.contains(key) {
                 let partial = URL(fileURLWithPath: key)
                 guard inProgressExtensions.contains(partial.pathExtension.lowercased()) else { continue }
                 let final = partial.deletingPathExtension()

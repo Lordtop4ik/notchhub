@@ -79,11 +79,12 @@ class SettingsDialog(QDialog):
 
         self._viz_combo = QComboBox()
         self._viz_combo.addItems(["bars", "wave", "spectrograph", "circle"])
+        self._glow = QCheckBox("Ambient artwork glow")
         self._viz_colored = QCheckBox("Colored visualizer effects")
 
         self._opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self._opacity_slider.setRange(70, 100)
-        self._opacity_lbl = QLabel("96%")
+        self._opacity_lbl = QLabel("100%")
         self._opacity_slider.valueChanged.connect(lambda v: self._opacity_lbl.setText(f"{v}%"))
         op_row = QHBoxLayout()
         op_row.addWidget(self._opacity_slider, 1)
@@ -91,6 +92,7 @@ class SettingsDialog(QDialog):
 
         live_form.addRow("Visualizer Style:", self._viz_combo)
         live_form.addRow(self._viz_colored)
+        live_form.addRow(self._glow)
         live_form.addRow("Notch Opacity:", op_row)
         tabs.addTab(live, "Appearance")
 
@@ -136,6 +138,7 @@ class SettingsDialog(QDialog):
         self._connect_signals()
 
     def _load_into_ui(self) -> None:
+        self._loading = True
         s = self._store.settings
         self._hover_cb.setChecked(s.hover_to_open)
         self._auto_tray_cb.setChecked(s.auto_open_tray_on_files)
@@ -145,6 +148,7 @@ class SettingsDialog(QDialog):
         self._top_offset.setValue(s.top_offset_px)
         idx = self._viz_combo.findText(s.visualizer_style)
         self._viz_combo.setCurrentIndex(max(0, idx))
+        self._glow.setChecked(s.ambient_glow)
         self._viz_colored.setChecked(s.colored_visualizer)
         self._opacity_slider.setValue(int(round(s.glass_opacity * 100)))
 
@@ -155,6 +159,7 @@ class SettingsDialog(QDialog):
         self._w_tasks.setChecked(s.widget_tasks)
         self._w_clipboard.setChecked(s.widget_clipboard)
         self._w_actions.setChecked(s.widget_actions)
+        self._loading = False
 
     def _connect_signals(self) -> None:
         for cb in (
@@ -164,6 +169,7 @@ class SettingsDialog(QDialog):
             self._downloads_cb,
             self._battery_cb,
             self._viz_colored,
+            self._glow,
             self._w_music,
             self._w_calendar,
             self._w_timer,
@@ -178,6 +184,8 @@ class SettingsDialog(QDialog):
         self._opacity_slider.valueChanged.connect(self._save_from_ui)
 
     def _save_from_ui(self) -> None:
+        if self._loading:
+            return
         s = self._store.settings
         s.hover_to_open = self._hover_cb.isChecked()
         s.auto_open_tray_on_files = self._auto_tray_cb.isChecked()
@@ -186,6 +194,7 @@ class SettingsDialog(QDialog):
         s.show_battery_hud = self._battery_cb.isChecked()
         s.top_offset_px = self._top_offset.value()
         s.visualizer_style = self._viz_combo.currentText()
+        s.ambient_glow = self._glow.isChecked()
         s.colored_visualizer = self._viz_colored.isChecked()
         s.glass_opacity = self._opacity_slider.value() / 100.0
 

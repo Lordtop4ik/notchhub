@@ -84,14 +84,15 @@ final class FileTrayManager {
     }
 
     @discardableResult
-    func saveImageData(_ data: Data, preferredExtension: String = "png") -> URL? {
+    func saveImageData(_ data: Data, preferredExtension: String = "png", addToTray: Bool = true) -> URL? {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss-SSS"
         let filename = "Screenshot_\(formatter.string(from: Date())).\(preferredExtension)"
-        let destination = dropStorageDirectory.appendingPathComponent(filename)
+        let directory = addToTray ? dropStorageDirectory : FileManager.default.temporaryDirectory
+        let destination = directory.appendingPathComponent(filename)
         do {
             try data.write(to: destination, options: .atomic)
-            addFiles([destination], isManagedCopy: true)
+            if addToTray { addFiles([destination], isManagedCopy: true) }
             return destination
         } catch {
             return nil
@@ -259,11 +260,13 @@ final class FileTrayManager {
         NSWorkspace.shared.open(dropStorageDirectory)
     }
 
+    private let airDrop = AirDropPresenter()
+
     func shareViaAirDrop(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        guard let service = NSSharingService(named: .sendViaAirDrop) else { return }
-        if service.canPerform(withItems: urls) {
-            service.perform(withItems: urls)
+        // Let AppKit finish the drag and dismiss the drop panel before presenting.
+        DispatchQueue.main.async { [airDrop] in
+            airDrop.present(urls)
         }
     }
 
@@ -298,11 +301,39 @@ final class FileTrayManager {
         guard let paths = UserDefaults.standard.stringArray(forKey: persistenceKey) else { return }
         let fm = FileManager.default
         let valid = paths.compactMap { path -> TrayFileItem? in
-            guard fm.fileExists(atPath: path) else { return nil }
-            let url = URL(fileURLWithPath: path)
-            let isManaged = path.hasPrefix(dropStorageDirectory.path)
+            // Restoring an external reference must not probe a protected folder at launch.
+            let isManaged = path.hasPrefix(dropStorageDirectory.path + "/")
+            guard !isManaged || fm.fileExists(atPath: path) else { return nil }
+            let url = URL(filePath: path, directoryHint: .inferFromPath)
             return TrayFileItem(url: url, isManagedCopy: isManaged)
         }
         items = valid
+    }
+}
+
+@MainActor
+private final class AirDropPresenter: NSObject, NSSharingServiceDelegate {
+    private var active: [NSSharingService] = []
+
+    func present(_ urls: [URL]) {
+        guard let service = NSSharingService(named: .sendViaAirDrop),
+              service.canPerform(withItems: urls) else {
+            NSSound.beep()
+            NotchLogger.log("AirDrop", "Service unavailable for selected files")
+            return
+        }
+        active.append(service)
+        service.delegate = self
+        NSApp.activate(ignoringOtherApps: true)
+        service.perform(withItems: urls)
+    }
+
+    func sharingService(_ service: NSSharingService, didShareItems items: [Any]) {
+        active.removeAll { $0 === service }
+    }
+
+    func sharingService(_ service: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        active.removeAll { $0 === service }
+        NotchLogger.log("AirDrop", "Sharing ended with code \((error as NSError).code)")
     }
 }

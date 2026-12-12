@@ -34,6 +34,8 @@ struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let tray: FileTrayManager
     let onOpenOnboarding: () -> Void
+    var onEnableMirror: () -> Void = {}
+    var onEnableCalendar: () -> Void = {}
     @State private var selectedCategory: SettingsCategory = .general
     @State private var liveSubTab: Int = 1 // 0 = General, 1 = Activity Options
 
@@ -45,6 +47,7 @@ struct SettingsView: View {
             Divider()
             detailPane
         }
+        .tint(settings.accentTheme.color)
         .frame(width: 600, height: 500)
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -148,11 +151,25 @@ struct SettingsView: View {
                     isOn: $settings.enableNookTab
                 )
                 Divider()
-                switchRow(
-                    lang.t("Haptic feedback", "Тактильный отклик"),
-                    subtitle: lang.t("Subtle trackpad tap when opening notch or scrolling timers", "Лёгкий отклик трекпада при открытии панели и прокрутке таймера"),
-                    isOn: $settings.hapticFeedback
-                )
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(lang.t("Haptic feedback", "Тактильный отклик"))
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Picker(lang.t("Pattern", "Режим"), selection: $settings.feedbackStyle) {
+                            ForEach(FeedbackStyle.allCases, id: \.self) { style in
+                                Text(style.label(lang)).tag(style)
+                            }
+                        }
+                        .labelsHidden().frame(width: 124)
+                        Button(lang.t("Test", "Проверить")) { settings.playFeedback() }
+                            .disabled(settings.feedbackStyle == .off)
+                    }
+                    Text(lang.t("Fires when opening the notch or adjusting a timer. Keep a finger on the Force Touch trackpad.",
+                                "При открытии острова и настройке таймера. Держите палец на трекпаде Force Touch."))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             settingsCard {
@@ -206,7 +223,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(lang.t("Permissions & Reset", "Разрешения и сброс"))
                             .font(.system(size: 13, weight: .medium))
-                        Text(lang.t("Review Accessibility / Camera / Calendar or restore defaults", "Проверить доступ (Универсальный доступ / Камера / Календарь) или сбросить"))
+                        Text(lang.t("Review Accessibility or restore defaults", "Проверить универсальный доступ или сбросить настройки"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -250,18 +267,19 @@ struct SettingsView: View {
                     .frame(height: 66)
 
                 HStack(spacing: 0) {
+                    let cover = LinearGradient(
+                        colors: [settings.accentTheme.color, settings.accentTheme.color.opacity(0.6)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
                     ZStack {
-                        LinearGradient(
-                            colors: [settings.accentTheme.color, settings.accentTheme.color.opacity(0.6)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                        cover
                         Image(systemName: "music.note")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .frame(width: 20, height: 20)
                     .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
+                    .artworkGlow(cornerRadius: CGFloat(settings.artworkCornerRadius), enabled: settings.ambientGlow) { cover }
                     .padding(.leading, 14)
 
                     Spacer()
@@ -278,7 +296,7 @@ struct SettingsView: View {
                     .padding(.trailing, 14)
                 }
                 .frame(width: 250, height: 32)
-                .background(Color.black)
+                .background(Color.black.opacity(settings.translucentNotch ? 0.58 : 1))
                 .clipShape(NotchShape(topCornerRadius: 6, bottomCornerRadius: 10))
             }
 
@@ -298,7 +316,7 @@ struct SettingsView: View {
                     Divider()
                     switchRow(
                         lang.t("Downloads Speed & Progress", "Скорость и прогресс загрузок"),
-                        subtitle: lang.t("Hover over the download circle to see total speed and size. Click to show in Finder.", "Наведите на индикатор загрузки, чтобы увидеть скорость и размер. Клик — показать в Finder."),
+                        subtitle: lang.t("Allow access to Downloads to see transfer speed and size.", "Разрешите доступ к папке «Загрузки», чтобы видеть скорость и объём скачивания."),
                         isOn: $settings.liveDownloads
                     )
                     Divider()
@@ -391,6 +409,23 @@ struct SettingsView: View {
 
     // MARK: - Nook Widgets
 
+    var mirrorBinding: Binding<Bool> {
+        widgetBinding(\.showMirrorWidget, onEnable: onEnableMirror)
+    }
+
+    var calendarBinding: Binding<Bool> {
+        widgetBinding(\.showCalendarWidget, onEnable: onEnableCalendar)
+    }
+
+    private func widgetBinding(_ key: ReferenceWritableKeyPath<SettingsStore, Bool>,
+                               onEnable: @escaping () -> Void) -> Binding<Bool> {
+        Binding(get: { settings[keyPath: key] }, set: { enabled in
+            guard settings[keyPath: key] != enabled else { return }
+            settings[keyPath: key] = enabled
+            if enabled { onEnable() }
+        })
+    }
+
     private var nookContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(lang.t("The notch width automatically adapts to the widgets you enable.", "Ширина панели автоматически подстраивается под включённые виджеты."))
@@ -407,13 +442,13 @@ struct SettingsView: View {
                 switchRow(
                     lang.t("Inline Mirror", "Зеркало"),
                     subtitle: lang.t("Circular camera preview right inside Nook", "Круглый предпросмотр камеры прямо внутри Nook"),
-                    isOn: $settings.showMirrorWidget
+                    isOn: mirrorBinding
                 )
                 Divider()
                 switchRow(
                     lang.t("Calendar", "Календарь"),
                     subtitle: lang.t("Interactive date strip with Apple Calendar events", "Интерактивная лента дат с событиями Apple Календаря"),
-                    isOn: $settings.showCalendarWidget
+                    isOn: calendarBinding
                 )
                 Divider()
                 switchRow(
@@ -515,7 +550,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(lang.t("Accent Color", "Акцентный цвет"))
                             .font(.system(size: 13, weight: .medium))
-                        Text(lang.t("Highlight color for active dates, timers, and selection", "Цвет выделения для активных дат, таймеров и элементов"))
+                        Text(lang.t("Downloads, dates, timers and selection", "Загрузки, даты, таймеры и выделение"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }

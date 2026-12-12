@@ -12,6 +12,7 @@ final class PermissionsManager {
     var cameraGranted: Bool = false
     var calendarGranted: Bool = false
     var accessibilityGranted: Bool = false
+    var onAccessibilityGranted: (() -> Void)?
     var screenRecordingGranted: Bool = false
 
     private var refreshTimer: Timer?
@@ -56,7 +57,9 @@ final class PermissionsManager {
 
         cameraGranted = (camStatus == .authorized)
         calendarGranted = calendarGrantedInSession || (calStatus == .fullAccess || calStatus.rawValue == 3)
+        let newlyTrusted = axTrusted && !accessibilityGranted
         accessibilityGranted = axTrusted
+        if newlyTrusted { onAccessibilityGranted?() }
         screenRecordingGranted = screenOK
 
         let key = "ax=\(axTrusted) cam=\(camStatus.rawValue) cal=\(calStatus.rawValue) scr=\(screenOK)"
@@ -81,18 +84,18 @@ final class PermissionsManager {
         }
     }
 
-    func requestCalendar() {
+    func requestCalendar(onGranted: (@MainActor @Sendable () -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         let status = EKEventStore.authorizationStatus(for: .event)
         NotchLogger.log("Permissions", "requestCalendar tapped; current EKAuthorizationStatus=\(status.rawValue)")
         if status == .fullAccess || status.rawValue == 3 {
             refresh()
+            onGranted?()
             return
         }
-        // Clear any stale ad-hoc CDHash entry in Calendar TCC so macOS prompts cleanly for the current build.
-        if status != .notDetermined, let bundleID = Bundle.main.bundleIdentifier {
-            NotchLogger.log("Permissions", "resetting stale Calendar TCC for \(bundleID)")
-            resetTCCEntry(service: "Calendar", bundleID: bundleID)
+        guard status == .notDetermined || status == .writeOnly else {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+            return
         }
         // Retain the EKEventStore on self so ARC never tears down the XPC request before the user clicks Allow!
         self.eventStore = EKEventStore()
@@ -107,23 +110,15 @@ final class PermissionsManager {
                 if granted || afterStatus == .fullAccess || afterStatus.rawValue == 3 {
                     self.calendarGrantedInSession = true
                     self.calendarGranted = true
+                    onGranted?()
                 }
                 NSApp.activate(ignoringOtherApps: true)
                 self.refresh()
-                if !granted && !self.calendarGranted {
-                    self.openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
-                }
             }
         }
     }
 
     func requestAccessibility() {
-        // Ad-hoc rebuilds change the binary CDHash; macOS keeps stale TCC rows even if toggled off/on.
-        // Clear any stale entry for our bundle ID when currently untrusted so macOS shows the native
-        // "Open System Settings" prompt and adds NotchHub cleanly to Accessibility.
-        if !AXIsProcessTrusted(), let bundleID = Bundle.main.bundleIdentifier {
-            resetTCCEntry(service: "Accessibility", bundleID: bundleID)
-        }
         let promptKey = "AXTrustedCheckOptionPrompt" as CFString
         let options = [promptKey: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
@@ -154,16 +149,6 @@ final class PermissionsManager {
         task.arguments = ["-c", "sleep 0.35 && open -n \"\(bundlePath)\""]
         try? task.run()
         NSApp.terminate(nil)
-    }
-
-    private func resetTCCEntry(service: String, bundleID: String) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        task.arguments = ["reset", service, bundleID]
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        try? task.run()
-        task.waitUntilExit()
     }
 
     private func openSystemSettings(_ urlString: String) {

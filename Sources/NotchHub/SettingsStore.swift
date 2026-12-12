@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Security
 import ServiceManagement
 import SwiftUI
 
@@ -94,7 +95,7 @@ enum BrightnessHUDTrigger: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class SettingsStore {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     // General / Behavior
     var languageRaw: String {
@@ -120,9 +121,16 @@ final class SettingsStore {
     var hoverDelayMs: Int {
         didSet { defaults.set(hoverDelayMs, forKey: "nh.hoverDelayMs") }
     }
-    var hapticFeedback: Bool {
-        didSet { defaults.set(hapticFeedback, forKey: "nh.hapticFeedback") }
+    private let feedback = TrackpadFeedback()
+    var feedbackStyle: FeedbackStyle {
+        didSet {
+            defaults.set(feedbackStyle.rawValue, forKey: "nh.feedbackStyle")
+            if feedbackStyle == .off { feedback.play(.off) }
+        }
     }
+
+    func playFeedback() { feedback.play(feedbackStyle) }
+
     var notchWidthOffset: Double {
         didSet { defaults.set(notchWidthOffset, forKey: "nh.notchWidthOffset") }
     }
@@ -169,8 +177,27 @@ final class SettingsStore {
     var liveBatteryHUD: Bool {
         didSet { defaults.set(liveBatteryHUD, forKey: "nh.liveBatteryHUD") }
     }
+    var onDownloadsChanged: ((Bool) -> Void)?
+    private let downloadIdentity: Data?
+
+    // Ad-hoc builds can lose file access after signing again. An old default of
+    // true is not consent to prompt at launch with a new code identity.
+    private static func signingIdentity() -> Data? {
+        var code: SecCode?
+        var signed: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &signed) == errSecSuccess, let signed,
+              SecCodeCopySigningInformation(signed, [], &info) == errSecSuccess else { return nil }
+        return (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+    }
+
     var liveDownloads: Bool {
-        didSet { defaults.set(liveDownloads, forKey: "nh.liveDownloads") }
+        didSet {
+            defaults.set(liveDownloads, forKey: "nh.liveDownloads")
+            defaults.set(liveDownloads ? downloadIdentity : nil, forKey: "nh.downloadConsent")
+            if oldValue != liveDownloads { onDownloadsChanged?(liveDownloads) }
+        }
     }
     var liveTimer: Bool {
         didSet { defaults.set(liveTimer, forKey: "nh.liveTimer") }
@@ -270,23 +297,28 @@ final class SettingsStore {
         return max(340, padded)
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let identity = Self.signingIdentity()
+        self.downloadIdentity = identity
         self.languageRaw = defaults.string(forKey: "nh.language") ?? AppLanguage.english.rawValue
         self.hoverToOpen = defaults.object(forKey: "nh.hoverToOpen") as? Bool ?? true
         self.autoOpenTrayWithFiles = defaults.object(forKey: "nh.autoOpenTrayWithFiles") as? Bool ?? true
         self.enableNookTab = defaults.object(forKey: "nh.enableNookTab") as? Bool ?? true
         self.dualZoneDropPopup = defaults.object(forKey: "nh.dualZoneDropPopup") as? Bool ?? true
         self.hoverDelayMs = defaults.object(forKey: "nh.hoverDelayMs") as? Int ?? 0
-        self.hapticFeedback = defaults.object(forKey: "nh.hapticFeedback") as? Bool ?? true
+        let previouslyEnabled = defaults.object(forKey: "nh.hapticFeedback") as? Bool ?? true
+        self.feedbackStyle = FeedbackStyle(rawValue: defaults.string(forKey: "nh.feedbackStyle") ?? "")
+            ?? (previouslyEnabled ? .standard : .off)
         self.notchWidthOffset = defaults.object(forKey: "nh.notchWidthOffset") as? Double ?? 0
         self.contentPadding = defaults.object(forKey: "nh.contentPadding") as? Double ?? 16
 
         self.showMediaWidget = defaults.object(forKey: "nh.showMediaWidget") as? Bool ?? true
-        self.showMirrorWidget = defaults.object(forKey: "nh.showMirrorWidget") as? Bool ?? true
-        self.showCalendarWidget = defaults.object(forKey: "nh.showCalendarWidget") as? Bool ?? true
-        self.showNotesWidget = defaults.object(forKey: "nh.showNotesWidget") as? Bool ?? true
-        self.showTimerWidget = defaults.object(forKey: "nh.showTimerWidget") as? Bool ?? true
-        self.showTasksWidget = defaults.object(forKey: "nh.showTasksWidget") as? Bool ?? true
+        self.showMirrorWidget = defaults.object(forKey: "nh.showMirrorWidget") as? Bool ?? false
+        self.showCalendarWidget = defaults.object(forKey: "nh.showCalendarWidget") as? Bool ?? false
+        self.showNotesWidget = defaults.object(forKey: "nh.showNotesWidget") as? Bool ?? false
+        self.showTimerWidget = defaults.object(forKey: "nh.showTimerWidget") as? Bool ?? false
+        self.showTasksWidget = defaults.object(forKey: "nh.showTasksWidget") as? Bool ?? false
         self.showClipboardWidget = defaults.object(forKey: "nh.showClipboardWidget") as? Bool ?? false
         self.showShortcutsWidget = defaults.object(forKey: "nh.showShortcutsWidget") as? Bool ?? false
 
@@ -294,7 +326,8 @@ final class SettingsStore {
         self.liveBrightnessHUD = defaults.object(forKey: "nh.liveBrightnessHUD") as? Bool ?? true
         self.brightnessHUDTriggerRaw = defaults.string(forKey: "nh.brightnessHUDTrigger") ?? BrightnessHUDTrigger.manualOnly.rawValue
         self.liveBatteryHUD = defaults.object(forKey: "nh.liveBatteryHUD") as? Bool ?? true
-        self.liveDownloads = defaults.object(forKey: "nh.liveDownloads") as? Bool ?? true
+        self.liveDownloads = defaults.bool(forKey: "nh.liveDownloads") && identity != nil
+            && defaults.data(forKey: "nh.downloadConsent") == identity
         self.liveTimer = defaults.object(forKey: "nh.liveTimer") as? Bool ?? true
         self.liveMusic = defaults.object(forKey: "nh.liveMusic") as? Bool ?? true
         self.liveTrayBadge = defaults.object(forKey: "nh.liveTrayBadge") as? Bool ?? true
@@ -305,7 +338,7 @@ final class SettingsStore {
 
         self.accentThemeRaw = defaults.string(forKey: "nh.accentTheme") ?? NotchAccentTheme.blue.rawValue
         self.translucentNotch = defaults.object(forKey: "nh.translucentNotch") as? Bool ?? false
-        self.ambientGlow = defaults.object(forKey: "nh.ambientGlow") as? Bool ?? true
+        self.ambientGlow = defaults.object(forKey: "nh.ambientGlow") as? Bool ?? false
         self.animationStyleRaw = defaults.string(forKey: "nh.animationStyle") ?? NotchAnimationStyle.fluid.rawValue
     }
 
@@ -315,16 +348,16 @@ final class SettingsStore {
         enableNookTab = true
         dualZoneDropPopup = true
         hoverDelayMs = 0
-        hapticFeedback = true
+        feedbackStyle = .standard
         notchWidthOffset = 0
         contentPadding = 16
 
         showMediaWidget = true
-        showMirrorWidget = true
-        showCalendarWidget = true
-        showNotesWidget = true
-        showTimerWidget = true
-        showTasksWidget = true
+        showMirrorWidget = false
+        showCalendarWidget = false
+        showNotesWidget = false
+        showTimerWidget = false
+        showTasksWidget = false
         showClipboardWidget = false
         showShortcutsWidget = false
 
@@ -332,7 +365,7 @@ final class SettingsStore {
         liveBrightnessHUD = true
         brightnessHUDTrigger = .manualOnly
         liveBatteryHUD = true
-        liveDownloads = true
+        liveDownloads = false
         liveTimer = true
         liveMusic = true
         liveTrayBadge = true
@@ -343,7 +376,7 @@ final class SettingsStore {
 
         accentTheme = .blue
         translucentNotch = false
-        ambientGlow = true
+        ambientGlow = false
         animationStyle = .fluid
     }
 }

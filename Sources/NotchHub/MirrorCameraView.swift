@@ -56,15 +56,6 @@ struct InlineMirrorCircleWidget: View {
         switch status {
         case .authorized:
             isCameraOn = true
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                Task { @MainActor in
-                    authStatus = granted ? .authorized : .denied
-                    if granted {
-                        isCameraOn = true
-                    }
-                }
-            }
         default:
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
                 NSWorkspace.shared.open(url)

@@ -80,4 +80,57 @@ struct BrightnessAndLocalizationTests {
         #expect(store.language == .english)
         #expect(store.brightnessHUDTrigger == .manualOnly)
     }
+
+    @MainActor
+    @Test func appearanceEffectsAreOptIn() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(defaults: defaults)
+        #expect(!store.translucentNotch && !store.ambientGlow)
+        store.translucentNotch = true
+        store.ambientGlow = true
+        let restored = SettingsStore(defaults: defaults)
+        #expect(restored.translucentNotch && restored.ambientGlow)
+        restored.resetAllSettings()
+        #expect(!restored.translucentNotch && !restored.ambientGlow)
+    }
+
+    @MainActor
+    @Test func onlyMusicPlayerIsEnabledByDefault() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(defaults: defaults)
+        #expect(store.showMediaWidget)
+        #expect(!store.showMirrorWidget)
+        #expect(!store.showCalendarWidget)
+        #expect(!store.showNotesWidget)
+        #expect(!store.showTimerWidget)
+        #expect(!store.showTasksWidget)
+        #expect(!store.showClipboardWidget)
+        #expect(!store.showShortcutsWidget)
+    }
+
+    @MainActor
+    @Test func widgetPermissionsOnlyOnExplicitEnable() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(defaults: defaults)
+        var requests: [String] = []
+        let view = SettingsView(settings: store, tray: FileTrayManager(), onOpenOnboarding: {},
+                                onEnableMirror: { requests.append("camera") },
+                                onEnableCalendar: { requests.append("calendar") })
+        #expect(!view.mirrorBinding.wrappedValue && !view.calendarBinding.wrappedValue)
+        #expect(requests.isEmpty)
+        view.mirrorBinding.wrappedValue = true
+        view.mirrorBinding.wrappedValue = true
+        view.mirrorBinding.wrappedValue = false
+        #expect(requests == ["camera"])
+        view.calendarBinding.wrappedValue = true
+        store.resetAllSettings()
+        #expect(requests == ["camera", "calendar"])
+        #expect(!store.showCalendarWidget && !store.showMirrorWidget && store.showMediaWidget)
+    }
 }

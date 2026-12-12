@@ -136,7 +136,7 @@ struct NotchContainerView: View {
     }
 
     private var expandedContentHeight: CGFloat {
-        activeTab == .tray && !hasDownloadBanner ? state.dropPopupHeight : state.expandedHeight
+        state.panelHeight(tab: activeTab, hasDownloadBanner: hasDownloadBanner)
     }
 
     private var currentHeight: CGFloat {
@@ -221,6 +221,7 @@ struct NotchContainerView: View {
                                 }
                                 TrayTabView(
                                     tray: tray,
+                                    accent: settings.accentTheme.color,
                                     isDraggingOver: $state.isDraggingOver,
                                     isDraggingOut: $state.isDraggingOut
                                 )
@@ -251,9 +252,10 @@ struct NotchContainerView: View {
             }
             .frame(width: currentWidth, height: currentHeight, alignment: .top)
             .background {
-                if settings.translucentNotch && state.isExpanded && activeTab == .nook {
+                if settings.translucentNotch {
                     VisualEffectNotchBackground()
-                        .overlay(Color.black.opacity(0.62))
+                        .overlay(Color.black.opacity(0.20))
+                        .allowsHitTesting(false)
                 } else {
                     Color.black
                 }
@@ -283,7 +285,7 @@ struct NotchContainerView: View {
 
             if hasDownloadBanner && !state.isShowingAnyExpandedUI {
                 let frame = state.downloadFrame(notchWidth: currentWidth)
-                DownloadBubble(downloads: downloads, expanded: state.isHoveringDownload)
+                DownloadBubble(downloads: downloads, accent: settings.accentTheme.color, expanded: state.isHoveringDownload)
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.midX, y: frame.minY)
                     .animation(notchSpring, value: frame)
@@ -411,6 +413,8 @@ struct NotchContainerView: View {
                 }
                 .frame(width: 20, height: 20)
                 .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
+                .artworkGlow(media.artwork, cornerRadius: CGFloat(settings.artworkCornerRadius),
+                             enabled: settings.ambientGlow && media.isPlaying && !state.isExpanded)
                 .scaleEffect(state.isHoveringLeftArtwork ? 1.1 : 1.0)
                 .animation(.easeOut(duration: 0.14), value: state.isHoveringLeftArtwork)
             }
@@ -520,7 +524,7 @@ struct NotchContainerView: View {
                 Image(systemName: "tray.fill").font(.system(size: 20))
                 Text("Files Tray")
             }
-            .foregroundStyle(Color(white: 0.51))
+            .foregroundStyle(settings.translucentNotch ? Color.white.opacity(0.85) : Color(white: 0.51))
             .padding(.leading, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(TrayOutline())
@@ -600,7 +604,7 @@ struct NotchContainerView: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(settings.accentTheme.color)
                     .symbolEffect(.pulse, isActive: true)
                 Text(downloads.activeDownloads.count == 1 ? dl.displayName : "\(downloads.activeDownloads.count) downloads")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -610,7 +614,7 @@ struct NotchContainerView: View {
                 Spacer()
                 Text("\(DownloadMonitor.formatSize(downloads.totalBytesDownloaded)) · \(DownloadMonitor.formatSpeed(downloads.totalBytesPerSecond))")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(settings.accentTheme.color)
                     .monospacedDigit()
                 Button {
                     downloads.revealActiveDownloads()
@@ -625,7 +629,7 @@ struct NotchContainerView: View {
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.cyan.opacity(0.12))
+                    .fill(settings.accentTheme.color.opacity(0.12))
             )
         } else if let completed = downloads.recentCompletedFile {
             HStack(spacing: 8) {
@@ -663,12 +667,13 @@ struct NotchContainerView: View {
 
 private struct DownloadBubble: View {
     let downloads: DownloadMonitor
+    let accent: Color
     let expanded: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let active = downloads.isDownloading
-        let tint: Color = active ? .cyan : .green
+        let tint: Color = active ? accent : .green
         let speed = DownloadMonitor.formatSpeed(downloads.totalBytesPerSecond)
         let size = DownloadMonitor.formatSize(downloads.totalBytesDownloaded)
         let count = downloads.activeDownloads.count
@@ -869,7 +874,7 @@ private struct AirDropIconView: View {
 private struct VisualEffectNotchBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .hudWindow
+        view.material = .popover
         view.blendingMode = .behindWindow
         view.state = .active
         view.appearance = NSAppearance(named: .darkAqua)

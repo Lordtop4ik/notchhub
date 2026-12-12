@@ -1,218 +1,96 @@
 import SwiftUI
 
 struct OnboardingView: View {
-    @Bindable var permissions: PermissionsManager
-    let accentColor: Color
-    let onAccessibilityGranted: () -> Void
-    let onCalendarGranted: () -> Void
+    let permissions: PermissionsManager
+    @Binding var language: AppLanguage
+    var returningToSettings = false
     let onFinish: () -> Void
+    @State private var requested = false
+
+    private var granted: Bool { permissions.accessibilityGranted }
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor, accentColor.opacity(0.55)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: "rectangle.topthird.inset.filled")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 50, height: 50)
-                .shadow(color: accentColor.opacity(0.35), radius: 10, y: 4)
-
-                Text("NotchHub Permissions")
-                    .font(.system(size: 19, weight: .bold))
-
-                liveStatusBanner
-                    .padding(.horizontal, 22)
-            }
-            .padding(.top, 20)
-            .padding(.bottom, 14)
-
-            VStack(spacing: 10) {
-                permissionRow(
-                    icon: "accessibility",
-                    tint: .blue,
-                    title: "Accessibility (Required)",
-                    subtitle: permissions.accessibilityGranted
-                        ? "Active: media keys & browser/Yandex track titles enabled"
-                        : "Missing: Pause/Play in browsers & YouTube/Yandex artwork won't work",
-                    isGranted: permissions.accessibilityGranted,
-                    actionTitle: "Grant Access"
-                ) {
-                    permissions.requestAccessibility()
-                }
-
-                permissionRow(
-                    icon: "camera.fill",
-                    tint: .purple,
-                    title: "Camera (Optional)",
-                    subtitle: permissions.cameraGranted
-                        ? "Active: Mirror widget ready"
-                        : "Missing: Inline Mirror widget won't show video",
-                    isGranted: permissions.cameraGranted,
-                    actionTitle: "Allow"
-                ) {
-                    permissions.requestCamera()
-                }
-
-                permissionRow(
-                    icon: "calendar",
-                    tint: .red,
-                    title: "Calendar (Optional)",
-                    subtitle: permissions.calendarGranted
-                        ? "Active: Apple Calendar events synced"
-                        : "Missing: Calendar widget won't list your events",
-                    isGranted: permissions.calendarGranted,
-                    actionTitle: "Allow"
-                ) {
-                    permissions.requestCalendar()
-                }
-            }
-            .padding(.horizontal, 22)
-
-            Spacer()
-
-            HStack(spacing: 12) {
-                Button("Automation Settings…") {
-                    permissions.openAutomationSettings()
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 11.5))
-
-                Button("Relaunch App") {
-                    permissions.relaunchApp()
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 11.5))
-
+            HStack {
                 Spacer()
-
-                Button(permissions.accessibilityGranted ? "Done" : "Continue Anyway") {
-                    UserDefaults.standard.set(true, forKey: "nh.hasCompletedOnboarding")
-                    onFinish()
+                HStack(spacing: 2) {
+                    ForEach(AppLanguage.allCases) { option in
+                        Button {
+                            language = option
+                        } label: {
+                            Text(option.rawValue.uppercased())
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 35, height: 22)
+                                .background(.white.opacity(language == option ? 0.18 : 0), in: Capsule())
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(option.displayName)
+                        .accessibilityAddTraits(language == option ? .isSelected : [])
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .padding(3).background(.white.opacity(0.06), in: Capsule())
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 14)
-            .background(Color.primary.opacity(0.03))
+            .padding(.top, 16)
+            Text(language.t("Welcome to NotchHub", "Добро пожаловать в NotchHub"))
+                .font(.system(size: 25, weight: .bold, design: .rounded))
+                .padding(.top, 37)
+            Text(language.t("Choose which features to enable.", "Выберите, какие функции включить."))
+                .foregroundStyle(.secondary).padding(.top, 6)
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: granted ? "checkmark.circle.fill" : "accessibility")
+                    .font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(granted ? Color.mint : Color.cyan)
+                    .frame(width: 42, height: 42)
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(language.t("Accessibility", "Универсальный доступ"))
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(requested && !granted
+                         ? language.t("Already enabled? Remove the old entry in Accessibility and add this copy of NotchHub.",
+                                      "Уже включено? Удалите старую запись в «Универсальном доступе» и добавьте эту копию NotchHub.")
+                         : language.t("Enables media keys, browser track titles and cover art for Yandex Music.",
+                                      "Для медиаклавиш, названий треков из браузера и обложек Яндекс Музыки."))
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if granted {
+                        Text(language.t("Access granted", "Доступ разрешён")).foregroundStyle(.mint)
+                    } else {
+                        HStack {
+                            Button(requested ? language.t("System Settings", "Настройки macOS") :
+                                    language.t("Allow access", "Разрешить доступ")) {
+                                if requested { permissions.openAccessibilitySettings() }
+                                else { requested = true; permissions.requestAccessibility() }
+                            }
+                            if requested {
+                                Button(language.t("Show in Finder", "Показать в Finder")) {
+                                    permissions.revealAppInFinder()
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered).padding(.top, 3)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(18)
+            .frame(height: 148, alignment: .leading)
+            .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.10)))
+            .padding(.top, 23)
+            Spacer()
+            Button(returningToSettings ? language.t("Back to Settings", "Вернуться в настройки") :
+                   language.t("Open NotchHub", "Открыть NotchHub")) { onFinish() }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+            Text(language.t("You can change access later in Settings.", "Изменить доступ можно позже в настройках."))
+                .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
+                .padding(.bottom, 22)
         }
-        .frame(width: 520, height: 470)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear {
-            permissions.startLivePolling()
-        }
-        .onDisappear {
-            permissions.stopLivePolling()
-        }
-        .onChange(of: permissions.accessibilityGranted) { _, granted in
-            if granted {
-                onAccessibilityGranted()
-            }
-        }
-        .onChange(of: permissions.calendarGranted) { _, granted in
-            if granted {
-                onCalendarGranted()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var liveStatusBanner: some View {
-        if permissions.accessibilityGranted {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(.green)
-                Text("Core permissions active — everything is ready to use.")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.green)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.green.opacity(0.12))
-            )
-        } else {
-            HStack(alignment: .top, spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .padding(.top, 1)
-                Text("Accessibility is missing. Click Grant Access to clear any stale rebuild entry and enable NotchHub in System Settings → Accessibility.")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.orange.opacity(0.12))
-            )
-        }
-    }
-
-    private func permissionRow(
-        icon: String,
-        tint: Color,
-        title: String,
-        subtitle: String,
-        isGranted: Bool,
-        actionTitle: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(tint.opacity(0.16))
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 34, height: 34)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(isGranted ? Color.secondary : Color.orange.opacity(0.95))
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 8)
-
-            if isGranted {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("Granted")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.green)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color.green.opacity(0.12)))
-            } else {
-                Button(actionTitle, action: action)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
+        .padding(.horizontal, 28)
+        .frame(width: 540, height: 420)
+        .background(MidnightBackdrop())
+        .preferredColorScheme(.dark)
+        .onAppear { permissions.startLivePolling() }
+        .onDisappear { permissions.stopLivePolling() }
     }
 }

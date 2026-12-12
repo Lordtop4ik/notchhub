@@ -413,8 +413,8 @@ class DownloadMonitor:
         self._dir = downloads_dir or (Path.home() / "Downloads")
         self._prev_sizes: dict[str, tuple[int, float]] = {}
 
-    def poll(self) -> DownloadStatus:
-        if not self._dir.exists():
+    def poll(self, *, rescan: bool = True) -> DownloadStatus:
+        if not rescan and not self._prev_sizes:
             return DownloadStatus()
 
         now = time.monotonic()
@@ -422,7 +422,7 @@ class DownloadMonitor:
         current_keys: set[str] = set()
 
         try:
-            entries = list(self._dir.iterdir())
+            entries = list(self._dir.iterdir()) if rescan else map(Path, self._prev_sizes)
         except OSError:
             return DownloadStatus()
 

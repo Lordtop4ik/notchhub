@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFrame,
+    QGraphicsBlurEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -124,19 +125,25 @@ class NookTabWidget(QWidget):
         self._scroll.setWidget(self._strip)
         root.addWidget(self._scroll)
 
-        # Hook clipboard changes
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.dataChanged.connect(self._on_clipboard_changed)
-            initial = cb.text().strip()
-            if initial:
-                self._clipboard_items.append(initial)
-                self._refresh_clipboard_ui()
+        self._clipboard_enabled = False
+        self._glow_enabled = False
+        self._playing = False
 
     # ------------------------------------------------------------------
     # Settings application
     # ------------------------------------------------------------------
     def apply_settings(self, s: NotchSettings) -> None:
+        if self._clipboard_enabled != s.widget_clipboard:
+            self._clipboard_enabled = s.widget_clipboard
+            cb = QApplication.clipboard()
+            if s.widget_clipboard:
+                cb.dataChanged.connect(self._on_clipboard_changed)
+                self._on_clipboard_changed()
+            else:
+                cb.dataChanged.disconnect(self._on_clipboard_changed)
+                self._clear_clipboard()
+        self._glow_enabled = s.ambient_glow
+        self._update_glow()
         self._music_card.setVisible(s.widget_music)
         self._calendar_card.setVisible(s.widget_calendar)
         self._timer_card.setVisible(s.widget_timer)
@@ -157,13 +164,24 @@ class NookTabWidget(QWidget):
         top = QHBoxLayout()
         top.setSpacing(10)
 
-        self._art_label = QLabel("♪")
+        artwork = QWidget()
+        artwork.setFixedSize(72, 72)
+        self._halo = QLabel(artwork)
+        self._halo.setGeometry(6, 6, 60, 60)
+        self._halo.setScaledContents(True)
+        self._halo.setStyleSheet("background: transparent; border: none;")
+        blur = QGraphicsBlurEffect(self._halo)
+        blur.setBlurRadius(7)
+        self._halo.setGraphicsEffect(blur)
+        self._halo.hide()
+        self._art_label = QLabel("♪", artwork)
+        self._art_label.move(8, 8)
         self._art_label.setFixedSize(56, 56)
         self._art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._art_label.setStyleSheet(
             "background: #1c1c20; color: #8e8e93; border-radius: 10px; font-size: 22px; border: none;"
         )
-        top.addWidget(self._art_label)
+        top.addWidget(artwork)
 
         meta = QVBoxLayout()
         meta.setSpacing(2)
@@ -213,6 +231,7 @@ class NookTabWidget(QWidget):
         self._mpris.seek_fraction(self._scrubber.value() / 1000.0)
 
     def update_media(self, state: MediaState) -> None:
+        self._playing = state.active and state.playing
         if state.active:
             title = state.title if len(state.title) <= 24 else state.title[:23] + "…"
             artist = state.artist if len(state.artist) <= 26 else state.artist[:25] + "…"
@@ -238,18 +257,19 @@ class NookTabWidget(QWidget):
             self._play_btn.setText("▶")
             if not self._seeking:
                 self._scrubber.setValue(0)
-            if self._current_art_url:
-                self._current_art_url = ""
-                self._art_label.setPixmap(QPixmap())
-                self._art_label.setText("♪")
+            self._load_art("")
+        self._update_glow()
+
+    def _update_glow(self) -> None:
+        self._halo.setVisible(self._glow_enabled and self._playing and not self._halo.pixmap().isNull())
 
     def _load_art(self, url: str) -> None:
         if url == self._current_art_url:
             return
         self._current_art_url = url
+        self._halo.clear()
+        self._art_label.setText("♪")
         if not url:
-            self._art_label.setPixmap(QPixmap())
-            self._art_label.setText("♪")
             return
         if url.startswith("file://") or url.startswith("/"):
             local_path = QUrl(url).toLocalFile() if url.startswith("file://") else url
@@ -279,7 +299,9 @@ class NookTabWidget(QWidget):
             Qt.AspectRatioMode.KeepAspectRatioByExpanding,
             Qt.TransformationMode.SmoothTransformation,
         )
-        self._art_label.setText("")
+        scaled = scaled.copy((scaled.width() - 56) // 2, (scaled.height() - 56) // 2, 56, 56)
+        self._halo.setPixmap(scaled)
+        self._update_glow()
         self._art_label.setPixmap(scaled)
 
     # ------------------------------------------------------------------

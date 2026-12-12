@@ -1,4 +1,4 @@
 """NotchHub for Linux (Ubuntu 26.04) — Interactive Notch Utility."""
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 __app_name__ = "NotchHub"

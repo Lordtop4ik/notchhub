@@ -62,25 +62,16 @@ final class TimerManager {
         timers.isEmpty || isAddingTimer
     }
 
-    func adjustHours(by delta: Int, haptic: Bool) {
+    func adjustHours(by delta: Int) {
         pickerHours = (pickerHours + delta + 24) % 24
-        if haptic {
-            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-        }
     }
 
-    func adjustMinutes(by delta: Int, haptic: Bool) {
+    func adjustMinutes(by delta: Int) {
         pickerMinutes = (pickerMinutes + delta + 60) % 60
-        if haptic {
-            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-        }
     }
 
-    func adjustSeconds(by delta: Int, haptic: Bool) {
+    func adjustSeconds(by delta: Int) {
         pickerSeconds = (pickerSeconds + delta + 60) % 60
-        if haptic {
-            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-        }
     }
 
     func startPreset(minutes: Int) {

@@ -72,6 +72,23 @@ struct DownloadTests {
         }
     }
 
+    @Test func idleSamplesWaitForEventsAndResumeAfterGrowth() throws {
+        try withDirectory { dir in
+            var scanner = DownloadMonitor.Scanner()
+            let file = dir.appendingPathComponent("song.part")
+            try Data(count: 12).write(to: file)
+            let start = Date()
+            _ = scanner.scan(at: dir, now: start)
+            let paused = scanner.scan(at: dir, now: start.addingTimeInterval(6), changes: [])
+            #expect(paused?.active.isEmpty == true)
+            try Data(count: 100).write(to: file)
+            let idle = scanner.scan(at: dir, now: start.addingTimeInterval(7), changes: [])
+            #expect(idle?.active.isEmpty == true)
+            let resumed = scanner.scan(at: dir, now: start.addingTimeInterval(8), changes: [file.path])
+            #expect(resumed?.active.first?.bytesDownloaded == 100)
+        }
+    }
+
     @Test @MainActor func hoverExpandsOutwardAndClearsOnOpen() {
         let state = NotchState()
         let closed = state.downloadFrame(notchWidth: 316)
@@ -81,5 +98,57 @@ struct DownloadTests {
         #expect(hovered.minX == closed.minX && hovered.contains(closed))
         state.expand()
         #expect(!state.isHoveringDownload)
+    }
+}
+
+@MainActor
+struct DownloadMonitoringTests {
+    @Test func legacyFlagDoesNotStartMonitoringAndResetStopsIt() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!SettingsStore(defaults: defaults).liveDownloads)
+        defaults.set(true, forKey: "nh.liveDownloads")
+        let settings = SettingsStore(defaults: defaults)
+        #expect(!settings.liveDownloads)
+        var transitions: [Bool] = []
+        settings.onDownloadsChanged = { transitions.append($0) }
+        settings.liveDownloads = true
+        #expect(SettingsStore(defaults: defaults).liveDownloads)
+        settings.resetAllSettings()
+        #expect(transitions == [true, false])
+        #expect(!SettingsStore(defaults: defaults).liveDownloads)
+    }
+
+    @Test func eventStreamDetectsNewFilesAndStops() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let monitor = DownloadMonitor()
+        defer {
+            monitor.stopMonitoring()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let first = dir.appendingPathComponent("first.part")
+        try Data(count: 12).write(to: first)
+        monitor.startMonitoring(in: dir) { Issue.record("Could not monitor temporary folder") }
+        for _ in 0..<40 where monitor.activeDownloads.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try #require(monitor.activeDownloads.count == 1)
+        let second = dir.appendingPathComponent("second.part")
+        try Data(count: 30).write(to: second)
+        for _ in 0..<40 where monitor.activeDownloads.count < 2 {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(monitor.activeDownloads.count == 2)
+        try FileManager.default.moveItem(at: first, to: first.deletingPathExtension())
+        for _ in 0..<40 where monitor.recentCompletedFile == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(monitor.recentCompletedFile?.lastPathComponent == "first")
+        monitor.stopMonitoring()
+        try Data(count: 64).write(to: second)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(!monitor.isDownloading && monitor.recentCompletedFile == nil)
     }
 }

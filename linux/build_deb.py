@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 PACKAGE_NAME = "notchhub"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 ARCH = "all"
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -79,30 +79,6 @@ License: MIT
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 """
-
-LINUX_README = """# NotchHub for Ubuntu 26.04 (Linux)
-
-Interactive top-center notch utility for Linux desktops (GNOME/Wayland, KDE, X11).
-
-## Install
-```bash
-sudo apt update
-sudo apt install ./notchhub_1.0.0_all.deb
-```
-
-## Run
-Launch **NotchHub** from the Ubuntu Applications menu or run:
-```bash
-notchhub
-```
-
-## Notes for Ubuntu 26.04 (GNOME / Wayland)
-- By default, `notchhub` uses `QT_QPA_PLATFORM="xcb;wayland"` so it can anchor cleanly at the top center of your screen.
-- Open **Settings -> General -> Top Offset** (`0 px` to overlay the top edge, or `32 px` to sit right below the GNOME top bar).
-- Use the **System Tray icon** in the top-right corner to toggle the notch, switch tabs, lock it open, or open Settings.
-- For the **Mirror** webcam tab, make sure `python3-pyqt6.qtmultimedia` is installed (installed automatically as a Recommended package by `apt`).
-"""
-
 
 def _add_tar_dir(tf: tarfile.TarFile, arcname: str, mtime: int) -> None:
     info = tarfile.TarInfo(name=arcname)
@@ -207,9 +183,8 @@ def build_deb(output_path: Path | None = None) -> Path:
         )
 
     # 5. Docs & copyright
-    payload.append(
-        ("usr/share/doc/notchhub/README.md", LINUX_README.encode("utf-8"), 0o644)
-    )
+    for doc in ("README.md", "README.ru.md"):
+        payload.append((f"usr/share/doc/notchhub/{doc}", (PROJECT_ROOT / doc).read_bytes(), 0o644))
     payload.append(
         ("usr/share/doc/notchhub/copyright", COPYRIGHT_TEXT.encode("utf-8"), 0o644)
     )

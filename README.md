@@ -1,17 +1,63 @@
 # NotchHub
 
-Clean-room macOS notch utility written in Swift and SwiftUI.
+**English** · [Русский](README.ru.md) · [Development releases](https://github.com/Lordtop4ik/notchhub/releases/tag/v1.0.0-dev)
 
-## Features
-- **Interactive Notch Panel**: Automatically adapts to MacBook notch geometry (and works on non-notch displays), expands smoothly on hover, click, or file drag.
-- **Nook Tab**: Now Playing media controls for Apple Music & Spotify, live clock, week calendar strip, and quick actions (screenshot, Tray, Calendar).
-- **Tray Tab**: Drag-and-drop file shelf — drop files onto the notch to store them temporarily, drag them back out into any app, open in Finder, or share via AirDrop.
-- **Mirror Tab**: Live horizontal-flipped webcam preview (camera activates only while the Mirror tab is open).
-- **Menu Bar Control**: Runs as a lightweight accessory app (`LSUIElement`) with a menu bar icon to toggle the notch, switch tabs, or enable/disable hover-to-open.
+NotchHub puts playback controls, a file tray and small widgets at the top of your screen. Hover over the island to expand it. Open **Nook** to control music or **Tray** to keep files handy while you switch apps.
 
-## Build & Run
-```bash
-chmod +x build_app.sh
-./build_app.sh
-open dist/NotchHub.app
+| Platform | Download | Requirements |
+| --- | --- | --- |
+| macOS | [NotchHub.dmg](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/NotchHub-macOS-dev.dmg) | Apple silicon, macOS 14 or later |
+| Linux | [NotchHub 1.0.4.deb](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/notchhub_1.0.4_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
+
+Both downloads are **pre-release builds**. Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
+
+## macOS
+
+1. Open the DMG, drag **NotchHub** into **Applications**, then eject the disk image.
+2. Launch NotchHub from Applications. The development build is ad hoc signed and has no Apple notarization. macOS may block the first launch.
+3. Choose English (default) or Russian for setup and Settings. **Continue** opens the island even if you skip Accessibility.
+
+| Enable | What it does |
+| --- | --- |
+| Accessibility | Lets NotchHub handle media keys and read track details from supported apps, including Yandex Music. |
+| Inline Mirror | Requests camera access for a live preview. |
+| Calendar | Requests access to show upcoming events. |
+| Downloads Speed & Progress | Watches Downloads for changes and displays transfer activity. No Documents access is required at startup. |
+
+If album art is missing after an update, check **System Settings → Privacy & Security → Accessibility**. If an old entry is still listed, remove it and add the copy you actually run. An ad hoc build can require fresh approval. Re-enable download monitoring after a signature change if needed.
+
+When a player omits its cover, NotchHub may send the artist and track title to Yandex Music, iTunes or Deezer to find artwork. **Ambient Color Glow** uses the colors along the cover edges during playback.
+
+**To share a file**, drag it onto the collapsed island. Drop on **AirDrop** to choose a recipient in macOS, or on **Tray** to keep a local copy. Dropping into the open Tray adds the file there.
+
+## Linux
+
+From the directory containing the downloaded package, run
+
+```sh
+sudo apt install ./notchhub_1.0.4_all.deb
+notchhub
 ```
+
+You can also launch **NotchHub** from the applications menu. The Linux interface is in English. Playback controls use MPRIS, so artwork and seeking depend on the player. For the camera preview, install `python3-pyqt6.qtmultimedia` if needed.
+
+On GNOME Wayland, the package includes a positioning extension for GNOME Shell 45–51. If the island appears in the wrong place, sign out and back in, then run `gnome-extensions enable notchhub-anchor@notchhub.local`. Adjust **Top Offset** to place it below the top bar. For X11, run `QT_QPA_PLATFORM=xcb notchhub`.
+
+## Build from source
+
+Run these commands from the repository root. The macOS build uses Swift 6 and the macOS SDK. The DMG script uses Finder to arrange the installer window.
+
+```sh
+swift test
+./build_app.sh
+./build_dmg.sh
+```
+
+The Linux package builder uses the Python standard library. Running the desktop app requires PyQt6 and D-Bus.
+
+```sh
+python3 -m unittest discover -s linux/tests
+python3 linux/build_deb.py
+```
+
+Find the build outputs in `dist/`. The combined project lives on `main`, with `dev-macos` and `dev-linux` for platform work.

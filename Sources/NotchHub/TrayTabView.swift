@@ -11,6 +11,7 @@ struct TrayOutline: View {
 
 struct TrayTabView: View {
     let tray: FileTrayManager
+    let accent: Color
     @Binding var isDraggingOver: Bool
     @Binding var isDraggingOut: Bool
 
@@ -63,7 +64,7 @@ struct TrayTabView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.blue.opacity(0.75)))
+                            .background(Capsule().fill(accent.opacity(0.75)))
                     }
                     .buttonStyle(.plain)
                     .help("AirDrop selected")
@@ -101,7 +102,7 @@ struct TrayTabView: View {
         VStack(spacing: 5) {
             Image(systemName: isDraggingOver ? "arrow.down.doc.fill" : "tray.and.arrow.down")
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(isDraggingOver ? Color.accentColor : .white.opacity(0.45))
+                .foregroundStyle(isDraggingOver ? accent : .white.opacity(0.45))
             Text(isDraggingOver ? "Release to save into Tray" : "Drop files or screenshots here")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.6))
@@ -119,6 +120,7 @@ struct TrayTabView: View {
                             item: item,
                             isSelected: tray.selectedIDs.contains(item.id),
                             tray: tray,
+                            accent: accent,
                             isDraggingOut: $isDraggingOut
                         )
                         .id(item.id)
@@ -148,6 +150,7 @@ private struct TrayFileCard: View {
     let item: TrayFileItem
     let isSelected: Bool
     let tray: FileTrayManager
+    let accent: Color
     @Binding var isDraggingOut: Bool
     @State private var isHovered = false
     @State private var thumbnail: NSImage?
@@ -174,11 +177,11 @@ private struct TrayFileCard: View {
                 .padding(1)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSelected ? Color.accentColor.opacity(0.28) : Color.clear)
+                        .fill(isSelected ? accent.opacity(0.28) : Color.clear)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                        .stroke(isSelected ? accent : Color.clear, lineWidth: 1.5)
                 )
 
                 Text(item.name)
@@ -191,7 +194,7 @@ private struct TrayFileCard: View {
                     .padding(.vertical, 1.5)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(isSelected ? Color.accentColor : Color.clear)
+                            .fill(isSelected ? accent : Color.clear)
                     )
                     .frame(width: 64)
             }

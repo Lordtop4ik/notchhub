@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import datetime
+from pathlib import Path
 
 from PyQt6.QtCore import (
     QEasingCurve,
+    QFileSystemWatcher,
+    QStandardPaths,
     QPoint,
     QPropertyAnimation,
     QRect,
@@ -80,7 +83,10 @@ class NotchWindow(QWidget):
         self._timer_mgr = TimerManager(
             on_finished=lambda: send_desktop_notification("NotchHub Timer", "Time is up!")
         )
-        self._dl_monitor = DownloadMonitor()
+        self._dl_monitor: DownloadMonitor | None = None
+        self._dl_watcher = QFileSystemWatcher(self)
+        self._dl_watcher.directoryChanged.connect(self._downloads_changed)
+        self._dl_dirty = False
         self._hud_monitor = SystemHUDMonitor()
         self._settings_dialog: SettingsDialog | None = None
 
@@ -350,8 +356,21 @@ class NotchWindow(QWidget):
         self._settings_dialog.raise_()
         self._settings_dialog.activateWindow()
 
+    def _downloads_changed(self, path: str) -> None:
+        self._dl_dirty = True
+
     def apply_settings(self) -> None:
         s = self._store.settings
+        if s.show_downloads_banner and self._dl_monitor is None:
+            folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+            if folder and self._dl_watcher.addPath(folder):
+                self._dl_monitor = DownloadMonitor(Path(folder))
+                self._dl_dirty = True
+        elif not s.show_downloads_banner and self._dl_monitor is not None:
+            if self._dl_watcher.directories():
+                self._dl_watcher.removePaths(self._dl_watcher.directories())
+            self._dl_monitor = None
+            self._dl_pill.hide()
         self._viz.set_config(s.visualizer_style, s.colored_visualizer)
         self._nook_tab.apply_settings(s)
         self._snap_geometry(expanded=self._expanded, animate=False)
@@ -450,8 +469,9 @@ class NotchWindow(QWidget):
         self._viz.set_playing(state.playing)
         self._update_closed_summary()
 
-        if self._store.settings.show_downloads_banner:
-            dl = self._dl_monitor.poll()
+        if self._dl_monitor is not None:
+            dl = self._dl_monitor.poll(rescan=self._dl_dirty)
+            self._dl_dirty = False
             if dl.active:
                 short = dl.filename if len(dl.filename) <= 18 else dl.filename[:17] + "…"
                 self._dl_pill.setText(f"⬇ {short} · {dl.speed_mb_s:.1f} MB/s")

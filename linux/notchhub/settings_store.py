@@ -36,18 +36,19 @@ class NotchSettings:
     top_offset_px: int = 0  # 0 = top edge overlay; 32 = below GNOME top bar
     visualizer_style: str = "bars"  # bars | wave | spectrograph | circle
     colored_visualizer: bool = True
-    glass_opacity: float = 0.96
+    glass_opacity: float = 1.0
+    ambient_glow: bool = False
     show_battery_hud: bool = True
-    show_downloads_banner: bool = True
+    show_downloads_banner: bool = False
     launch_at_login: bool = False
     # Toggleable Nook widgets
     widget_music: bool = True
-    widget_calendar: bool = True
-    widget_notes: bool = True
-    widget_timer: bool = True
-    widget_tasks: bool = True
-    widget_clipboard: bool = True
-    widget_actions: bool = True
+    widget_calendar: bool = False
+    widget_notes: bool = False
+    widget_timer: bool = False
+    widget_tasks: bool = False
+    widget_clipboard: bool = False
+    widget_actions: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
