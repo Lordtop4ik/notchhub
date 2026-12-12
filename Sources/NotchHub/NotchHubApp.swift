@@ -44,6 +44,7 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.updateDownloads(enabled, interactive: true)
         }
         if settings.liveDownloads { updateDownloads(true, interactive: false) }
+        if Bundle.main.bundleURL.pathExtension == "app" { _ = AppUpdates.shared }
         setupStatusBarItem()
         windowController = NotchWindowController(
             state: state,

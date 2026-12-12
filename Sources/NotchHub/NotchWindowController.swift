@@ -576,7 +576,7 @@ final class NotchWindowController {
         guard settings.liveDownloads, downloads.isDownloading || downloads.recentCompletedFile != nil else { return .null }
         let wing = currentClosedWingWidth
         let width = effectiveClosedWidth + (wing > 0 ? (wing + 12) * 2 : 0)
-        let frame = state.downloadFrame(notchWidth: width)
+        let frame = state.downloadFrame(notchWidth: width, detailed: downloads.expectedBytes != nil)
         return NSRect(x: screen.frame.midX + frame.minX, y: screen.frame.maxY - frame.maxY,
                       width: frame.width, height: frame.maxY + 1)
     }

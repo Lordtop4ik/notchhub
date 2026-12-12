@@ -15,6 +15,26 @@ struct ActiveDownload: Identifiable, Sendable, Equatable {
 final class DownloadMonitor {
     var activeDownloads: [ActiveDownload] = []
     var recentCompletedFile: URL?
+    private(set) var expectedBytes: Int64?
+    @ObservationIgnored private var transfers: [String: FileTransferProgress] = [:]
+
+    var estimate: DownloadEstimate? {
+        DownloadEstimate(bytes: totalBytesDownloaded, total: expectedBytes, speed: totalBytesPerSecond)
+    }
+
+    var sizeText: String {
+        let size = Self.formatSize(totalBytesDownloaded)
+        return expectedBytes.map { size + " / " + Self.formatSize($0) } ?? size
+    }
+
+    var speedText: String {
+        var parts = [Self.formatSpeed(totalBytesPerSecond)]
+        if let estimate {
+            parts.insert("\(estimate.percent)%", at: 0)
+            if let time = estimate.remaining { parts.append("~" + time + " left") }
+        }
+        return parts.joined(separator: " · ")
+    }
 
     var primaryDownload: ActiveDownload? {
         activeDownloads.first
@@ -41,6 +61,9 @@ final class DownloadMonitor {
         monitorTask?.cancel()
         monitorTask = nil
         completedClearTask?.cancel()
+        transfers.values.forEach { $0.stop() }
+        transfers.removeAll()
+        expectedBytes = nil
         activeDownloads = []
         recentCompletedFile = nil
     }
@@ -75,11 +98,11 @@ final class DownloadMonitor {
                 }
                 await MainActor.run {
                     guard let self, self.session == current else { return }
-                    if self.activeDownloads != snapshot.active { self.activeDownloads = snapshot.active }
-                    if let file = snapshot.completed { self.markCompleted(file) }
+                    self.apply(snapshot.active, completed: snapshot.completed, source: snapshot.source,
+                               finalSize: snapshot.finalSize)
                 }
                 tick?.cancel()
-                if !snapshot.active.isEmpty {
+                if !snapshot.active.isEmpty || scanner.hasPendingSamples {
                     tick = Task { [continuation = source.continuation] in
                         try? await Task.sleep(for: .milliseconds(600))
                         if !Task.isCancelled { continuation.yield(.sample) }
@@ -87,6 +110,34 @@ final class DownloadMonitor {
                 }
             }
         }
+    }
+
+    private func apply(_ active: [ActiveDownload], completed: URL?, source: String?, finalSize: Int64?) {
+        let keys = Set(active.map(\.id))
+        if let completed, let source {
+            let transfer = transfers[source]
+            if transfer?.cancelled != true && (transfer?.knownSize == nil || transfer?.knownSize == finalSize) {
+                markCompleted(completed)
+            }
+        }
+        for item in activeDownloads where !keys.contains(item.id) {
+            let transfer = transfers.removeValue(forKey: item.id)
+            if source != item.id, transfer?.confirmsCompletion(bytes: item.bytesDownloaded) == true,
+               FileManager.default.fileExists(atPath: item.url.path),
+               !Self.inProgressExtensions.contains(item.url.pathExtension.lowercased()) {
+                markCompleted(item.url)
+            }
+            transfer?.stop()
+        }
+        var total: Int64? = active.isEmpty ? nil : 0
+        for item in active {
+            if transfers[item.id] == nil { transfers[item.id] = FileTransferProgress(url: item.url) }
+            if let sum = total, let size = transfers[item.id]?.size(for: item.bytesDownloaded),
+               size <= Int64.max - sum { total = sum + size } else { total = nil }
+        }
+        if activeDownloads.isEmpty && !active.isEmpty { recentCompletedFile = nil }
+        if expectedBytes != total { expectedBytes = total }
+        if activeDownloads != active { activeDownloads = active }
     }
 
     private func markCompleted(_ url: URL) {
@@ -134,6 +185,7 @@ final class DownloadMonitor {
 
     struct Scanner {
         private struct Sample {
+            let fileID: (any NSObjectProtocol)?
             var size: Int64
             var date: Date
             var lastGrowth: Date?
@@ -141,18 +193,23 @@ final class DownloadMonitor {
         }
 
         private var samples: [String: Sample] = [:]
+        // Briefly sample newly observed files even if the writer keeps its handle
+        // open and the filesystem coalesces subsequent write notifications.
+        private(set) var hasPendingSamples = false
         private let idleTimeout: TimeInterval = 5
 
         // A nil change set means initial discovery or recovery after dropped events.
         // Otherwise only touch changed top-level items and active downloads.
         mutating func scan(at directory: URL, now: Date, changes: Set<String>? = nil)
-            -> (active: [ActiveDownload], completed: URL?)? {
+            -> (active: [ActiveDownload], completed: URL?, source: String?, finalSize: Int64?)? {
             let entries: [URL]
             var next: [String: Sample] = [:]
             if let changes, !changes.contains(directory.path) {
                 let prefix = directory.path + "/"
                 var candidates = Set<String>(samples.compactMap { key, sample in
-                    guard let growth = sample.lastGrowth else { return nil }
+                    guard let growth = sample.lastGrowth else {
+                        return inProgressExtensions.contains((key as NSString).pathExtension.lowercased()) ? nil : key
+                    }
                     return sample.date.timeIntervalSince(growth) < idleTimeout ? key : nil
                 })
                 for path in changes where path.hasPrefix(prefix) {
@@ -173,24 +230,27 @@ final class DownloadMonitor {
                 }
             } else {
                 guard let all = try? FileManager.default.contentsOfDirectory(
-                    at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey],
+                    at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey, .fileResourceIdentifierKey],
                     options: [.skipsHiddenFiles]
                 ) else { return nil }
                 entries = all.map { directory.appending(path: $0.lastPathComponent, directoryHint: .inferFromPath) }
             }
 
+            hasPendingSamples = false
             var active: [ActiveDownload] = []
             var completed: URL?
+            var source: String?
+            var finalSize: Int64?
             let paths = Set(entries.map(\.path))
             for url in entries {
                 let key = url.path
                 let ext = url.pathExtension.lowercased()
                 let temporary = inProgressExtensions.contains(ext)
-                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey]),
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey, .fileResourceIdentifierKey]),
                       values.isDirectory != true || ext == "download" else { continue }
                 let modified = values.contentModificationDate ?? .distantPast
                 let previous = samples[key]
-                let recent = now.timeIntervalSince(modified) < idleTimeout
+                let recent = abs(now.timeIntervalSince(modified)) < idleTimeout
                 // aria2 stores transfer metadata in a sidecar, not the downloaded bytes.
                 if paths.contains(key + ".aria2") { continue }
                 guard temporary || recent || previous?.lastGrowth != nil else { continue }
@@ -219,11 +279,11 @@ final class DownloadMonitor {
 
                 // Keep tracking an idle partial file for a later rename, but hide its indicator.
                 let visible = growth.map { now.timeIntervalSince($0) < idleTimeout } ?? false
-                if !temporary && !visible && growth != nil {
-                    completed = url
-                    continue
-                }
-                next[key] = Sample(size: size, date: now, lastGrowth: growth, speed: visible ? speed : 0)
+                // A stalled writer can be paused or cancelled. Silence is not success.
+                if !temporary && !visible && growth != nil { continue }
+                if growth == nil && recent { hasPendingSamples = true }
+                next[key] = Sample(fileID: values.fileResourceIdentifier, size: size, date: now,
+                                   lastGrowth: growth, speed: visible ? speed : 0)
                 if visible {
                     active.append(ActiveDownload(id: key, url: url, displayName: cleanDisplayName(for: url),
                                                  bytesDownloaded: size, bytesPerSecond: speed))
@@ -233,13 +293,36 @@ final class DownloadMonitor {
             // Only a matching final file counts as completion. Deleting a partial file is cancellation.
             for (key, sample) in samples where sample.lastGrowth != nil && next[key] == nil && !paths.contains(key) {
                 let partial = URL(fileURLWithPath: key)
-                guard inProgressExtensions.contains(partial.pathExtension.lowercased()) else { continue }
                 let final = partial.deletingPathExtension()
-                if paths.contains(final.path) { completed = final }
+                if inProgressExtensions.contains(partial.pathExtension.lowercased()), paths.contains(final.path),
+                   let size = try? final.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0,
+                   (Int64(size) >= sample.size || partial.pathExtension.lowercased() == "download") {
+                    completed = final
+                    source = key
+                    finalSize = Int64(size)
+                    next.removeValue(forKey: final.path)
+                    active.removeAll { $0.id == final.path }
+                    continue
+                }
+                // Follow renames by file identity. Some clients instead replace an
+                // empty sibling with a copy, changing both identity and extension.
+                let matches = next.filter { path, candidate in
+                    guard paths.contains(path), candidate.size >= sample.size, candidate.size > 0 else { return false }
+                    if let id = sample.fileID, let other = candidate.fileID, id.isEqual(other) { return true }
+                    return (path as NSString).deletingPathExtension == final.path
+                        && samples[path]?.size == 0
+                }
+                if matches.count == 1, let destination = matches.first?.key {
+                    source = key
+                    finalSize = next[destination]?.size
+                    completed = URL(fileURLWithPath: destination)
+                    next.removeValue(forKey: destination)
+                    active.removeAll { $0.id == destination }
+                }
             }
             samples = next
             active.sort { $0.bytesPerSecond > $1.bytesPerSecond }
-            return (active, completed)
+            return (active, completed, source, finalSize)
         }
     }
 

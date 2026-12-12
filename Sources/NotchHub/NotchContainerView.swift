@@ -284,7 +284,7 @@ struct NotchContainerView: View {
             .animation(.easeInOut(duration: 0.14), value: state.hoveredDropZone)
 
             if hasDownloadBanner && !state.isShowingAnyExpandedUI {
-                let frame = state.downloadFrame(notchWidth: currentWidth)
+                let frame = state.downloadFrame(notchWidth: currentWidth, detailed: downloads.expectedBytes != nil)
                 DownloadBubble(downloads: downloads, accent: settings.accentTheme.color, expanded: state.isHoveringDownload)
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.midX, y: frame.minY)
@@ -612,7 +612,10 @@ struct NotchContainerView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                Text("\(DownloadMonitor.formatSize(downloads.totalBytesDownloaded)) · \(DownloadMonitor.formatSpeed(downloads.totalBytesPerSecond))")
+                Text("\(downloads.sizeText) · \(downloads.speedText)")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .layoutPriority(1)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundStyle(settings.accentTheme.color)
                     .monospacedDigit()
@@ -674,8 +677,8 @@ private struct DownloadBubble: View {
     var body: some View {
         let active = downloads.isDownloading
         let tint: Color = active ? accent : .green
-        let speed = DownloadMonitor.formatSpeed(downloads.totalBytesPerSecond)
-        let size = DownloadMonitor.formatSize(downloads.totalBytesDownloaded)
+        let speed = downloads.speedText
+        let size = downloads.sizeText
         let count = downloads.activeDownloads.count
         Button {
             if active {
@@ -687,7 +690,12 @@ private struct DownloadBubble: View {
             HStack(spacing: 5) {
                 ZStack {
                     Circle().stroke(tint.opacity(0.23), lineWidth: 1.6)
-                    if active {
+                    if let estimate = downloads.estimate, active {
+                        Circle().trim(from: 0, to: estimate.fraction)
+                            .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(reduceMotion ? nil : .linear(duration: 0.35), value: estimate.fraction)
+                    } else if active {
                         TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion)) { tick in
                             let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4)
                             Circle().trim(from: 0, to: 0.68)
@@ -711,6 +719,7 @@ private struct DownloadBubble: View {
                                 .foregroundStyle(.white.opacity(0.8))
                         }
                         .monospacedDigit()
+                        .minimumScaleFactor(0.75)
                     } else {
                         Text(downloads.recentCompletedFile?.lastPathComponent ?? "Done")
                             .font(.system(size: 10, weight: .medium))

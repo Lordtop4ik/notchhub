@@ -10,6 +10,82 @@ struct DownloadTests {
         try test(directory)
     }
 
+    @Test func estimatesRequireAValidTotalAndSpeed() {
+        #expect(DownloadEstimate(bytes: 10, total: nil, speed: 10) == nil)
+        #expect(DownloadEstimate(bytes: 101, total: 100, speed: 10) == nil)
+        #expect(DownloadEstimate(bytes: 10, total: 100, speed: 0)?.remaining == nil)
+        let estimate = DownloadEstimate(bytes: 250, total: 1000, speed: 10)
+        #expect(estimate?.percent == 25)
+        #expect(estimate?.remaining == "1:15")
+    }
+
+    @Test func cancellationWithEmptyDestinationIsNotCompletion() throws {
+        try withDirectory { dir in
+            var scanner = DownloadMonitor.Scanner()
+            let file = dir.appendingPathComponent("clip.mp4.part")
+            let final = file.deletingPathExtension()
+            try Data().write(to: final)
+            try Data(count: 512).write(to: file)
+            let start = Date()
+            _ = scanner.scan(at: dir, now: start)
+            try FileManager.default.removeItem(at: file)
+            let gone = scanner.scan(at: dir, now: start.addingTimeInterval(1), changes: [file.path])
+            #expect(gone?.active.isEmpty == true && gone?.completed == nil)
+        }
+    }
+
+    @Test func unknownFormatNeedsGrowthAndFollowsRename() throws {
+        try withDirectory { dir in
+            var scanner = DownloadMonitor.Scanner()
+            let partial = dir.appendingPathComponent("clip." + UUID().uuidString)
+            let final = dir.appendingPathComponent("clip.mp4")
+            try Data().write(to: final)
+            try Data(count: 512).write(to: partial)
+            let start = Date()
+            let first = scanner.scan(at: dir, now: start)
+            #expect(first?.active.isEmpty == true)
+            #expect(scanner.hasPendingSamples)
+            try Data(count: 1536).write(to: partial)
+            let tick = scanner.scan(at: dir, now: start.addingTimeInterval(1), changes: [])
+            #expect(tick?.active.map(\.bytesPerSecond) == [1024])
+            try FileManager.default.removeItem(at: partial)
+            try Data(count: 2048).write(to: final)
+            let done = scanner.scan(at: dir, now: start.addingTimeInterval(2), changes: [partial.path, final.path])
+            #expect(done?.active.isEmpty == true)
+            #expect(done?.completed?.path == final.path)
+        }
+    }
+
+    @Test func followsFileIdentityAcrossUnrelatedNames() throws {
+        try withDirectory { dir in
+            var scanner = DownloadMonitor.Scanner()
+            let source = dir.appendingPathComponent("unconfirmed")
+            let destination = dir.appendingPathComponent("final.mp4")
+            try Data(count: 12).write(to: source)
+            let start = Date()
+            _ = scanner.scan(at: dir, now: start)
+            try Data(count: 24).write(to: source)
+            _ = scanner.scan(at: dir, now: start.addingTimeInterval(1), changes: [])
+            try FileManager.default.moveItem(at: source, to: destination)
+            let result = scanner.scan(at: dir, now: start.addingTimeInterval(2),
+                                      changes: [source.path, destination.path])
+            #expect(result?.completed?.path == destination.path)
+        }
+    }
+
+    @Test func singleWriteStopsSamplingWithoutShowingProgress() throws {
+        try withDirectory { dir in
+            var scanner = DownloadMonitor.Scanner()
+            let file = dir.appendingPathComponent("one-shot")
+            try Data(count: 512).write(to: file)
+            let start = Date()
+            _ = scanner.scan(at: dir, now: start, changes: [file.path])
+            let idle = scanner.scan(at: dir, now: start.addingTimeInterval(6), changes: [])
+            #expect(idle?.active.isEmpty == true && idle?.completed == nil)
+            #expect(!scanner.hasPendingSamples)
+        }
+    }
+
     @Test func simultaneousTransfersAndRename() throws {
         try withDirectory { dir in
             var scanner = DownloadMonitor.Scanner()
@@ -58,7 +134,7 @@ struct DownloadTests {
         }
     }
 
-    @Test func growingFileFinishesWithoutRename() throws {
+    @Test func pausedFileDoesNotReportSuccess() throws {
         try withDirectory { dir in
             var scanner = DownloadMonitor.Scanner()
             let file = dir.appendingPathComponent("report.pdf")
@@ -67,7 +143,7 @@ struct DownloadTests {
             _ = scanner.scan(at: dir, now: start)
             try Data(count: 1024).write(to: file)
             #expect(scanner.scan(at: dir, now: start.addingTimeInterval(1))?.active.count == 1)
-            #expect(scanner.scan(at: dir, now: start.addingTimeInterval(7))?.completed?.standardizedFileURL == file.standardizedFileURL)
+            #expect(scanner.scan(at: dir, now: start.addingTimeInterval(7))?.completed == nil)
             #expect(scanner.scan(at: dir, now: start.addingTimeInterval(8))?.completed == nil)
         }
     }

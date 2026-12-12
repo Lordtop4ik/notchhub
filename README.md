@@ -30,6 +30,12 @@ When a player omits its cover, NotchHub may send the artist and track title to Y
 
 **To share a file**, drag it onto the collapsed island. Drop on **AirDrop** to choose a recipient in macOS, or on **Tray** to keep a local copy. Dropping into the open Tray adds the file there.
 
+### Updates and downloads
+
+Install **1.0.1** from the DMG once if you use an older build. Open **Settings → General → Software Updates** and click **Check Now** or enable daily background checks. Checks are off by default. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from this development channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
+
+Hover over a transfer for speed and downloaded bytes. If the source publishes a reliable total through macOS, the ring shows progress and the details include a percentage and estimated time remaining. For concurrent transfers, each file must have a known total. A pause alone never triggers a completion checkmark.
+
 ## Linux
 
 From the directory containing the downloaded package, run
@@ -52,6 +58,8 @@ swift test
 ./build_app.sh
 ./build_dmg.sh
 ```
+
+For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.0-dev`. Never commit the private key.
 
 The Linux package builder uses the Python standard library. Running the desktop app requires PyQt6 and D-Bus.
 

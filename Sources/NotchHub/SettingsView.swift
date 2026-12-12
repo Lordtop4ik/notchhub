@@ -218,6 +218,10 @@ struct SettingsView: View {
                 }
             }
 
+            if Bundle.main.bundleURL.pathExtension == "app" {
+                settingsCard { UpdateSettings(lang: lang) }
+            }
+
             settingsCard {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -235,6 +239,9 @@ struct SettingsView: View {
 
                     Button(lang.t("Reset All", "Сбросить"), role: .destructive) {
                         settings.resetAllSettings()
+                        if Bundle.main.bundleURL.pathExtension == "app" {
+                            AppUpdates.shared.updater.automaticallyChecksForUpdates = false
+                        }
                     }
                     .controlSize(.small)
                 }

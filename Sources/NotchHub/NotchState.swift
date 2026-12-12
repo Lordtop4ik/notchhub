@@ -33,10 +33,10 @@ final class NotchState {
     var isHoveringDownload = false
 
     // Shared local geometry for SwiftUI and the panel's global mouse monitor.
-    func downloadFrame(notchWidth: CGFloat) -> CGRect {
+    func downloadFrame(notchWidth: CGFloat, detailed: Bool = false) -> CGRect {
         let diameter = min(30, closedHeight - 2)
         return CGRect(x: notchWidth / 2 + 6, y: (closedHeight - diameter) / 2,
-                      width: isHoveringDownload ? 130 : diameter, height: diameter)
+                      width: isHoveringDownload ? (detailed ? 218 : 130) : diameter, height: diameter)
     }
     var isDraggingOver: Bool = false
     var isDraggingOut: Bool = false
