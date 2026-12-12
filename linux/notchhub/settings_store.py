@@ -1,0 +1,112 @@
+"""Persistent configuration and XDG path management for NotchHub Linux."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+def xdg_config_dir() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    d = base / "notchhub"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def xdg_data_dir() -> Path:
+    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    d = base / "notchhub"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def autostart_desktop_path() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "autostart" / "notchhub.desktop"
+
+
+@dataclass
+class NotchSettings:
+    hover_to_open: bool = True
+    hover_open_delay_ms: int = 160
+    auto_open_tray_on_files: bool = True
+    top_offset_px: int = 0  # 0 = top edge overlay; 32 = below GNOME top bar
+    visualizer_style: str = "bars"  # bars | wave | spectrograph | circle
+    colored_visualizer: bool = True
+    glass_opacity: float = 0.96
+    show_battery_hud: bool = True
+    show_downloads_banner: bool = True
+    launch_at_login: bool = False
+    # Toggleable Nook widgets
+    widget_music: bool = True
+    widget_calendar: bool = True
+    widget_notes: bool = True
+    widget_timer: bool = True
+    widget_tasks: bool = True
+    widget_clipboard: bool = True
+    widget_actions: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "NotchSettings":
+        valid = {f.name for f in cls.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in data.items() if k in valid}
+        return cls(**filtered)
+
+
+class SettingsStore:
+    def __init__(self, config_dir: Path | None = None) -> None:
+        self._dir = config_dir or xdg_config_dir()
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._path = self._dir / "settings.json"
+        self.settings = self._load()
+
+    def _load(self) -> NotchSettings:
+        if not self._path.exists():
+            return NotchSettings()
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return NotchSettings.from_dict(raw)
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+        return NotchSettings()
+
+    def save(self) -> None:
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(self.settings.to_dict(), indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(self._path)
+        self._sync_autostart()
+
+    def reset(self) -> None:
+        self.settings = NotchSettings()
+        self.save()
+
+    def _sync_autostart(self) -> None:
+        desktop = autostart_desktop_path()
+        try:
+            if self.settings.launch_at_login:
+                desktop.parent.mkdir(parents=True, exist_ok=True)
+                desktop.write_text(
+                    "[Desktop Entry]\n"
+                    "Type=Application\n"
+                    "Name=NotchHub\n"
+                    "Comment=Interactive Notch Utility\n"
+                    "Exec=notchhub\n"
+                    "Icon=notchhub\n"
+                    "Terminal=false\n"
+                    "X-GNOME-Autostart-enabled=true\n",
+                    encoding="utf-8",
+                )
+            elif desktop.exists():
+                desktop.unlink()
+        except OSError:
+            pass

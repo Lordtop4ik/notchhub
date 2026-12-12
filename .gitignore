@@ -1,0 +1,30 @@
+# System / macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+*.log
+
+# Internal / Agent notes
+HANDOFF.md
+
+# Swift / Xcode / Build outputs
+.build/
+.swiftpm/
+dist/
+*.dmg
+*.xcodeproj/
+*.xcworkspace/
+
+# IDE / Editors
+.vscode/
+.idea/
+
+# Python / Linux
+__pycache__/
+*.py[cod]
+*$py.class
+*.deb
+.pytest_cache/
+.venv/
+venv/

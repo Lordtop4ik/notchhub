@@ -1,0 +1,115 @@
+"""Application entrypoint with System Tray icon and single-instance lifecycle."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from . import __app_name__, __version__
+from .notch_window import NotchWindow
+from .settings_store import SettingsStore
+
+
+def _make_tray_icon() -> QIcon:
+    # Prefer installed SVG icon if available
+    svg = Path("/usr/share/icons/hicolor/scalable/apps/notchhub.svg")
+    if svg.exists():
+        icon = QIcon(str(svg))
+        if not icon.isNull():
+            return icon
+
+    # Fallback programmatic monochrome pill icon
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#ffffff"))
+    p.drawRoundedRect(6, 18, 52, 26, 13, 13)
+    p.setBrush(QColor("#000000"))
+    p.drawEllipse(18, 25, 12, 12)
+    p.drawRoundedRect(35, 27, 14, 8, 4, 4)
+    p.end()
+    return QIcon(pm)
+
+
+def main() -> int:
+    # Allow Ctrl+C to cleanly terminate in terminal
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    if "--debug" in sys.argv:
+        os.environ["NOTCHHUB_DEBUG"] = "1"
+
+    # Best-effort enable bundled GNOME Shell top-center anchor extension
+    if shutil.which("gnome-extensions"):
+        try:
+            subprocess.Popen(
+                ["gnome-extensions", "enable", "notchhub-anchor@notchhub.local"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(__app_name__)
+    app.setApplicationVersion(__version__)
+    app.setQuitOnLastWindowClosed(False)
+
+    store = SettingsStore()
+    window = NotchWindow(store)
+    window.show()
+
+    # System tray menu (Ubuntu GNOME AppIndicator)
+    tray = QSystemTrayIcon(_make_tray_icon(), app)
+    tray.setToolTip(f"{__app_name__} {__version__}")
+
+    menu = QMenu()
+    toggle_act = QAction("Toggle Notch", menu)
+    toggle_act.triggered.connect(window.toggle_expanded)
+    menu.addAction(toggle_act)
+
+    menu.addSeparator()
+    nook_act = QAction("Open Nook", menu)
+    nook_act.triggered.connect(lambda: (window.set_expanded(True), window.select_tab(0)))
+    tray_act = QAction("Open File Tray", menu)
+    tray_act.triggered.connect(lambda: (window.set_expanded(True), window.select_tab(1)))
+    mirror_act = QAction("Open Mirror", menu)
+    mirror_act.triggered.connect(lambda: (window.set_expanded(True), window.select_tab(2)))
+    menu.addAction(nook_act)
+    menu.addAction(tray_act)
+    menu.addAction(mirror_act)
+
+    menu.addSeparator()
+    lock_act = QAction("Lock Open", menu)
+    lock_act.triggered.connect(window.toggle_lock)
+    settings_act = QAction("Settings…", menu)
+    settings_act.triggered.connect(window.open_settings)
+    quit_act = QAction("Quit NotchHub", menu)
+    quit_act.triggered.connect(app.quit)
+    menu.addAction(lock_act)
+    menu.addAction(settings_act)
+    menu.addSeparator()
+    menu.addAction(quit_act)
+
+    tray.setContextMenu(menu)
+    tray.activated.connect(
+        lambda reason: window.toggle_expanded()
+        if reason == QSystemTrayIcon.ActivationReason.Trigger
+        else None
+    )
+    tray.show()
+
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

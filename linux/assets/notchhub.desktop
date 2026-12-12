@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NotchHub
+GenericName=Interactive Notch Utility
+Comment=Interactive top-center notch hub with media controls, file tray, notes, tasks, timer, and mirror
+Exec=notchhub
+Icon=notchhub
+Terminal=false
+Categories=Utility;AudioVideo;
+Keywords=notch;media;tray;notes;timer;clipboard;
+StartupNotify=false

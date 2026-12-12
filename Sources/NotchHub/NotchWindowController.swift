@@ -1,0 +1,777 @@
+import AppKit
+import SwiftUI
+
+final class NotchPanel: NSPanel {
+    var onKeyEvent: ((NSEvent) -> Bool)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let onKeyEvent, onKeyEvent(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let onKeyEvent, onKeyEvent(event) {
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+private final class NotchDropContainerView: NSView {
+    private let state: NotchState
+    private let tray: FileTrayManager
+    private let settings: SettingsStore
+    private let promiseQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "NotchHub.FilePromiseQueue"
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    init(frame: NSRect, state: NotchState, tray: FileTrayManager, settings: SettingsStore) {
+        self.state = state
+        self.tray = tray
+        self.settings = settings
+        super.init(frame: frame)
+
+        var types: [NSPasteboard.PasteboardType] = [
+            .fileURL,
+            .png,
+            .tiff
+        ]
+        let promiseTypes = NSFilePromiseReceiver.readableDraggedTypes.map {
+            NSPasteboard.PasteboardType($0)
+        }
+        types.append(contentsOf: promiseTypes)
+        registerForDraggedTypes(types)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func computeDropZone(for sender: any NSDraggingInfo) -> NotchDropZone {
+        guard state.isDropPopupActive && !state.isExpanded else { return .tray }
+        let localPoint = convert(sender.draggingLocation, from: nil)
+        return localPoint.x >= bounds.midX ? .airdrop : .tray
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard !state.isDraggingOut else { return [] }
+        state.isDraggingOver = true
+        if !state.isExpanded && settings.dualZoneDropPopup {
+            state.openDropPopup()
+            state.hoveredDropZone = computeDropZone(for: sender)
+        } else {
+            state.expand(tab: .tray)
+        }
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard !state.isDraggingOut else { return [] }
+        if state.isDropPopupActive && !state.isExpanded {
+            state.hoveredDropZone = computeDropZone(for: sender)
+        } else if !state.isExpanded {
+            if settings.dualZoneDropPopup {
+                state.openDropPopup()
+                state.hoveredDropZone = computeDropZone(for: sender)
+            } else {
+                state.expand(tab: .tray)
+            }
+        }
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        guard !state.isDraggingOut else { return }
+        state.closeDropPopup()
+        state.collapseIfUnpinned()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        guard !state.isDraggingOut else { return }
+        state.isDraggingOver = false
+        state.hoveredDropZone = .none
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard !state.isDraggingOut else { return false }
+        let targetZone = computeDropZone(for: sender)
+        state.closeDropPopup()
+        let pasteboard = sender.draggingPasteboard
+        var handled = false
+
+        // 1. File promises (macOS Cmd+Shift+3/4/5 screenshot thumbnails, Photos, Safari, Mail)
+        if let receivers = pasteboard.readObjects(
+            forClasses: [NSFilePromiseReceiver.self],
+            options: nil
+        ) as? [NSFilePromiseReceiver], !receivers.isEmpty {
+            let destDir = tray.dropStorageDirectory
+            for receiver in receivers {
+                receiver.receivePromisedFiles(
+                    atDestination: destDir,
+                    options: [:],
+                    operationQueue: promiseQueue
+                ) { [weak self] fileURL, error in
+                    guard error == nil else { return }
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if targetZone == .airdrop {
+                            self.tray.shareViaAirDrop([fileURL])
+                        } else {
+                            self.tray.addFiles([fileURL], isManagedCopy: true)
+                            self.state.expand(tab: .tray)
+                        }
+                    }
+                }
+            }
+            handled = true
+        }
+
+        // 2. Regular file URLs (Finder files)
+        if !handled,
+           let urls = pasteboard.readObjects(
+               forClasses: [NSURL.self],
+               options: [.urlReadingFileURLsOnly: true]
+           ) as? [URL], !urls.isEmpty {
+            if targetZone == .airdrop {
+                tray.shareViaAirDrop(urls)
+            } else {
+                tray.addFiles(urls, isManagedCopy: false)
+                state.expand(tab: .tray)
+            }
+            handled = true
+        }
+
+        // 3. Fallback: raw PNG or TIFF image data
+        if !handled {
+            if let pngData = pasteboard.data(forType: .png),
+               let savedURL = tray.saveImageData(pngData, preferredExtension: "png") {
+                if targetZone == .airdrop {
+                    tray.shareViaAirDrop([savedURL])
+                } else {
+                    state.expand(tab: .tray)
+                }
+                handled = true
+            } else if let tiffData = pasteboard.data(forType: .tiff),
+                      let bitmap = NSBitmapImageRep(data: tiffData),
+                      let pngData = bitmap.representation(using: .png, properties: [:]),
+                      let savedURL = tray.saveImageData(pngData, preferredExtension: "png") {
+                if targetZone == .airdrop {
+                    tray.shareViaAirDrop([savedURL])
+                } else {
+                    state.expand(tab: .tray)
+                }
+                handled = true
+            }
+        }
+
+        return handled
+    }
+}
+
+@MainActor
+final class NotchWindowController {
+    let state: NotchState
+    let media: MediaController
+    let tray: FileTrayManager
+    let downloads: DownloadMonitor
+    let calendar: CalendarManager
+    let notes: NotesManager
+    let timerManager: TimerManager
+    let tasks: TasksManager
+    let clipboard: ClipboardManager
+    let shortcuts: ShortcutsManager
+    let systemHUD: SystemHUDMonitor
+    let settings: SettingsStore
+    let onOpenSettings: () -> Void
+
+    private var panel: NotchPanel!
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+    private var resignKeyObserver: NSObjectProtocol?
+    private var previousApp: NSRunningApplication?
+    private var activationTask: Task<Void, Never>?
+    private var lastObservedDragPasteboardCount: Int = NSPasteboard(name: .drag).changeCount
+
+    init(
+        state: NotchState,
+        media: MediaController,
+        tray: FileTrayManager,
+        downloads: DownloadMonitor,
+        calendar: CalendarManager,
+        notes: NotesManager,
+        timerManager: TimerManager,
+        tasks: TasksManager,
+        clipboard: ClipboardManager,
+        shortcuts: ShortcutsManager,
+        systemHUD: SystemHUDMonitor,
+        settings: SettingsStore,
+        onOpenSettings: @escaping () -> Void
+    ) {
+        self.state = state
+        self.media = media
+        self.tray = tray
+        self.downloads = downloads
+        self.calendar = calendar
+        self.notes = notes
+        self.timerManager = timerManager
+        self.tasks = tasks
+        self.clipboard = clipboard
+        self.shortcuts = shortcuts
+        self.systemHUD = systemHUD
+        self.settings = settings
+        self.onOpenSettings = onOpenSettings
+
+        setupPanel()
+        observeTrackPreview()
+        observeStateChanges()
+        setupMouseMonitors()
+        observeWindowAndScreenChanges()
+    }
+
+    private func setupPanel() {
+        let screen = targetScreen()
+        updateNotchGeometry(for: screen)
+
+        let fixedFrame = fixedPanelFrame(on: screen)
+        let panel = NotchPanel(
+            contentRect: fixedFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 3)
+        panel.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle
+        ]
+        panel.isMovable = false
+        panel.hidesOnDeactivate = false
+        panel.acceptsMouseMovedEvents = true
+        panel.ignoresMouseEvents = true
+
+        panel.onKeyEvent = { [weak self] event in
+            self?.handleKeyEvent(event) ?? false
+        }
+
+        let dropContainer = NotchDropContainerView(
+            frame: NSRect(origin: .zero, size: fixedFrame.size),
+            state: state,
+            tray: tray,
+            settings: settings
+        )
+        dropContainer.autoresizingMask = [.width, .height]
+
+        let rootView = NotchContainerView(
+            state: state,
+            media: media,
+            tray: tray,
+            downloads: downloads,
+            calendar: calendar,
+            notes: notes,
+            timerManager: timerManager,
+            tasks: tasks,
+            clipboard: clipboard,
+            shortcuts: shortcuts,
+            systemHUD: systemHUD,
+            settings: settings,
+            onOpenSettings: onOpenSettings
+        )
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = dropContainer.bounds
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+
+        dropContainer.addSubview(hostingView)
+        panel.contentView = dropContainer
+
+        panel.orderFrontRegardless()
+        self.panel = panel
+    }
+
+    private var isEditingTextInNotch: Bool {
+        panel.firstResponder is NSTextView
+    }
+
+    private var hasVisibleStandardWindow: Bool {
+        NSApp.windows.contains { $0 !== panel && $0.isVisible && !$0.isMiniaturized }
+    }
+
+    func prepareForStandardWindow() {
+        activationTask?.cancel()
+        activationTask = nil
+        previousApp = nil
+        if isEditingTextInNotch {
+            panel.makeFirstResponder(nil)
+        }
+        if panel.isKeyWindow {
+            panel.resignKey()
+        }
+        panel.ignoresMouseEvents = true
+    }
+
+    private var currentActiveTab: NotchTab {
+        settings.enableNookTab ? state.selectedTab : .tray
+    }
+
+    private var currentExpandedWidth: CGFloat {
+        if state.isDropPopupActive && !state.isExpanded {
+            return state.dropPopupWidth
+        }
+        return state.effectiveExpandedWidth(settings: settings)
+    }
+
+    private var isClosedMusicWingActive: Bool {
+        if case .volume = systemHUD.activeHUD, settings.liveVolumeHUD { return false }
+        if case .brightness = systemHUD.activeHUD, settings.liveBrightnessHUD { return false }
+        if case .charging = systemHUD.activeHUD, settings.liveBatteryHUD { return false }
+        if settings.liveMusic && media.isTrackChangePeekActive { return true }
+        if settings.liveTimer && timerManager.primaryRunningTimer != nil { return false }
+        return settings.liveMusic && media.shouldShowInClosedNotch
+    }
+
+    private var currentClosedWingWidth: CGFloat {
+        if case .volume = systemHUD.activeHUD, settings.liveVolumeHUD { return 74 }
+        if case .brightness = systemHUD.activeHUD, settings.liveBrightnessHUD { return 74 }
+        if case .charging = systemHUD.activeHUD, settings.liveBatteryHUD { return 58 }
+        if settings.liveMusic && media.isTrackChangePeekActive { return 46 }
+        if settings.liveTimer && timerManager.primaryRunningTimer != nil { return 56 }
+        if settings.liveMusic && media.shouldShowInClosedNotch { return 46 }
+        if settings.liveTrayBadge && !tray.items.isEmpty { return 46 }
+        return 0
+    }
+
+    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard state.isExpanded else { return false }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if event.keyCode == 53 {
+            if isEditingTextInNotch {
+                panel.makeFirstResponder(nil)
+            } else if currentActiveTab == .tray && !tray.selectedIDs.isEmpty {
+                tray.clearSelection()
+            } else {
+                state.collapseImmediately()
+            }
+            return true
+        }
+
+        if flags.contains(.command) && event.keyCode == 43 {
+            onOpenSettings()
+            return true
+        }
+
+        if isEditingTextInNotch {
+            return false
+        }
+
+        if flags.contains(.command) {
+            switch event.keyCode {
+            case 0: // A / Ф
+                if !tray.items.isEmpty {
+                    state.selectedTab = .tray
+                    tray.selectAll()
+                    return true
+                }
+            case 8: // C / С
+                if currentActiveTab == .tray || !tray.selectedIDs.isEmpty {
+                    tray.copySelectedToPasteboard()
+                    return true
+                }
+            case 9: // V / М
+                if tray.pasteFromPasteboard() {
+                    state.selectedTab = .tray
+                    return true
+                }
+            default:
+                break
+            }
+            switch chars {
+            case "a", "ф":
+                if !tray.items.isEmpty {
+                    state.selectedTab = .tray
+                    tray.selectAll()
+                    return true
+                }
+            case "c", "с":
+                if currentActiveTab == .tray || !tray.selectedIDs.isEmpty {
+                    tray.copySelectedToPasteboard()
+                    return true
+                }
+            case "v", "м":
+                if tray.pasteFromPasteboard() {
+                    state.selectedTab = .tray
+                    return true
+                }
+            default:
+                break
+            }
+        }
+
+        guard currentActiveTab == .tray else { return false }
+
+        if event.keyCode == 51 || event.keyCode == 117 {
+            if !tray.selectedIDs.isEmpty {
+                tray.removeSelected()
+                return true
+            }
+        }
+
+        if event.keyCode == 123 {
+            tray.moveSelection(offset: -1, extending: flags.contains(.shift))
+            return true
+        }
+        if event.keyCode == 124 {
+            tray.moveSelection(offset: 1, extending: flags.contains(.shift))
+            return true
+        }
+
+        if event.keyCode == 49, let first = tray.selectedItems.first {
+            tray.openFile(first)
+            return true
+        }
+
+        return false
+    }
+
+    private func targetScreen() -> NSScreen {
+        if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
+            return notched
+        }
+        return NSScreen.main ?? NSScreen.screens.first!
+    }
+
+    private func updateNotchGeometry(for screen: NSScreen) {
+        let topInset = screen.safeAreaInsets.top
+        let menuBarHeight = screen.frame.maxY - screen.visibleFrame.maxY
+
+        state.expandedWidth = min(960, screen.frame.width - 80)
+
+        if topInset > 0,
+           let leftArea = screen.auxiliaryTopLeftArea,
+           let rightArea = screen.auxiliaryTopRightArea {
+            let notchWidth = screen.frame.width - leftArea.width - rightArea.width
+            let exactHeight = min(leftArea.height, topInset)
+            state.closedWidth = max(notchWidth, 180)
+            state.closedHeight = max(exactHeight, 30)
+        } else {
+            state.closedWidth = 200
+            state.closedHeight = menuBarHeight > 0 ? min(menuBarHeight, 32) : 28
+        }
+    }
+
+    private func fixedPanelFrame(on screen: NSScreen) -> NSRect {
+        let width = state.expandedWidth + 64
+        let height = state.expandedHeight + 56
+        let x = screen.frame.midX - (width / 2)
+        let y = screen.frame.maxY - height
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    // Keep passive previews separate from syncPanelState(), which can activate the app.
+    private func observeTrackPreview() {
+        withObservationTracking {
+            _ = media.isTrackChangePeekActive
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.observeTrackPreview()
+                if self.settings.liveMusic && self.media.isTrackChangePeekActive && !self.state.isShowingAnyExpandedUI {
+                    self.panel.orderFrontRegardless()
+                }
+            }
+        }
+    }
+
+    private func observeStateChanges() {
+        withObservationTracking {
+            _ = state.isExpanded
+            _ = state.isDropPopupActive
+            _ = state.isDraggingOver
+            _ = state.isHoveringDownload
+            _ = state.selectedTab
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncPanelState()
+                self?.observeStateChanges()
+            }
+        }
+    }
+
+    private func syncPanelState() {
+        if state.selectedTab == .tray && isEditingTextInNotch {
+            panel.makeFirstResponder(nil)
+        }
+
+        activationTask?.cancel()
+        activationTask = nil
+
+        if state.isExpanded || state.isDropPopupActive || state.isDraggingOver {
+            panel.ignoresMouseEvents = false
+            panel.orderFrontRegardless()
+            if state.isExpanded && !state.isDraggingOver {
+                if hasVisibleStandardWindow {
+                    previousApp = nil
+                } else if let front = NSWorkspace.shared.frontmostApplication,
+                          front.bundleIdentifier != Bundle.main.bundleIdentifier {
+                    previousApp = front
+                }
+                activationTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(55))
+                    guard !Task.isCancelled, let self, self.state.isExpanded, !self.state.isDraggingOver else { return }
+                    NSApp.activate(ignoringOtherApps: true)
+                    self.panel.makeKeyAndOrderFront(nil)
+                }
+            }
+        } else {
+            if isEditingTextInNotch {
+                panel.makeFirstResponder(nil)
+            }
+            if panel.isKeyWindow {
+                panel.resignKey()
+            }
+            if hasVisibleStandardWindow {
+                previousApp = nil
+            } else if NSApp.isActive, let prev = previousApp {
+                prev.activate()
+                previousApp = nil
+            }
+            let loc = NSEvent.mouseLocation
+            let insideClosed = closedHitRect(on: targetScreen()).contains(loc)
+            panel.ignoresMouseEvents = !insideClosed && !state.isHoveringDownload
+        }
+    }
+
+    private func dragPasteboardHasDroppablePayload() -> Bool {
+        let pb = NSPasteboard(name: .drag)
+        let types = pb.types ?? []
+        if types.contains(.fileURL) || types.contains(.png) || types.contains(.tiff) {
+            return true
+        }
+        let promiseTypes = Set(NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        return types.contains(where: { promiseTypes.contains($0) })
+    }
+
+    private var effectiveClosedWidth: CGFloat {
+        max(140, state.closedWidth + CGFloat(settings.notchWidthOffset))
+    }
+
+    private func downloadHitRect(on screen: NSScreen) -> NSRect {
+        guard settings.liveDownloads, downloads.isDownloading || downloads.recentCompletedFile != nil else { return .null }
+        let wing = currentClosedWingWidth
+        let width = effectiveClosedWidth + (wing > 0 ? (wing + 12) * 2 : 0)
+        let frame = state.downloadFrame(notchWidth: width)
+        return NSRect(x: screen.frame.midX + frame.minX, y: screen.frame.maxY - frame.maxY,
+                      width: frame.width, height: frame.maxY + 1)
+    }
+
+    private func closedHitRect(on screen: NSScreen) -> NSRect {
+        let wing = currentClosedWingWidth
+        let w = wing > 0 ? (effectiveClosedWidth + (wing + 16) * 2) : (effectiveClosedWidth + 16)
+        let h = max(state.closedHeight + 4, 34)
+        return NSRect(
+            x: screen.frame.midX - w / 2,
+            y: screen.frame.maxY - h,
+            width: w,
+            height: h + 10
+        )
+    }
+
+    private func leftArtworkWingRect(on screen: NSScreen) -> NSRect {
+        let wing = currentClosedWingWidth
+        let wingTotal = wing + 16
+        let extraH: CGFloat = (state.isHoveringLeftArtwork && settings.showSongPreviewOnHover) ? 26 : 0
+        let h = max(state.closedHeight + 4, 34) + extraH
+        return NSRect(
+            x: screen.frame.midX - (effectiveClosedWidth / 2) - wingTotal,
+            y: screen.frame.maxY - h,
+            width: wingTotal,
+            height: h + 10
+        )
+    }
+
+    private func expandedHitRect(on screen: NSScreen) -> NSRect {
+        let w = currentExpandedWidth
+        let compactTray = currentActiveTab == .tray && !(settings.liveDownloads && (downloads.isDownloading || downloads.recentCompletedFile != nil))
+        let h = state.isDropPopupActive || compactTray ? state.dropPopupHeight : state.expandedHeight
+        return NSRect(
+            x: screen.frame.midX - w / 2,
+            y: screen.frame.maxY - h,
+            width: w,
+            height: h + 10
+        )
+    }
+
+    private func dragActivationRect(on screen: NSScreen) -> NSRect {
+        let w = max(state.dropPopupWidth, 580)
+        let h = max(state.dropPopupHeight, 172)
+        return NSRect(
+            x: screen.frame.midX - w / 2,
+            y: screen.frame.maxY - h,
+            width: w,
+            height: h + 10
+        )
+    }
+
+    private func setupMouseMonitors() {
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+            let eventType = event.type
+            Task { @MainActor in
+                self?.handlePointerEvent(NSEvent.mouseLocation, type: eventType)
+            }
+        }
+
+        localMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp, .leftMouseDown, .keyDown]
+        ) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                if self.handleKeyEvent(event) {
+                    return nil
+                }
+                return event
+            }
+            if event.type == .leftMouseDown && self.state.isExpanded && event.window === self.panel {
+                self.panel.makeKeyAndOrderFront(nil)
+            }
+            let eventType = event.type
+            Task { @MainActor in
+                self.handlePointerEvent(NSEvent.mouseLocation, type: eventType)
+            }
+            return event
+        }
+    }
+
+    private func handlePointerEvent(_ location: NSPoint, type: NSEvent.EventType) {
+        if state.isDraggingOut {
+            return
+        }
+        let screen = targetScreen()
+
+        if type == .leftMouseDown {
+            lastObservedDragPasteboardCount = NSPasteboard(name: .drag).changeCount
+            return
+        }
+
+        if type == .leftMouseDragged {
+            let pb = NSPasteboard(name: .drag)
+            let isRealFileDrag = pb.changeCount != lastObservedDragPasteboardCount && dragPasteboardHasDroppablePayload()
+            if isRealFileDrag && (dragActivationRect(on: screen).contains(location) ||
+               (state.isShowingAnyExpandedUI && expandedHitRect(on: screen).contains(location))) {
+                panel.ignoresMouseEvents = false
+                panel.orderFrontRegardless()
+                state.isHoveringNotch = true
+                if !state.isExpanded && settings.dualZoneDropPopup {
+                    state.openDropPopup()
+                } else {
+                    state.expand(tab: .tray)
+                }
+                return
+            }
+        }
+
+        if type == .leftMouseUp {
+            lastObservedDragPasteboardCount = NSPasteboard(name: .drag).changeCount
+            if state.isDropPopupActive {
+                state.closeDropPopup()
+                return
+            }
+        }
+
+        if state.isShowingAnyExpandedUI {
+            state.isHoveringLeftArtwork = false
+            if expandedHitRect(on: screen).contains(location) {
+                panel.ignoresMouseEvents = false
+                state.isHoveringNotch = true
+            } else {
+                state.isHoveringNotch = false
+                if !isEditingTextInNotch {
+                    state.collapseIfUnpinned()
+                }
+            }
+        } else {
+            if downloadHitRect(on: screen).contains(location) {
+                state.cancelHoverExpand()
+                state.isHoveringNotch = false
+                state.isHoveringLeftArtwork = false
+                state.isHoveringDownload = true
+                panel.ignoresMouseEvents = false
+                return
+            }
+            state.isHoveringDownload = false
+            if isClosedMusicWingActive && leftArtworkWingRect(on: screen).contains(location) {
+                panel.ignoresMouseEvents = false
+                state.isHoveringLeftArtwork = true
+                state.isHoveringNotch = false
+                state.cancelHoverExpand()
+                return
+            }
+            state.isHoveringLeftArtwork = false
+
+            if closedHitRect(on: screen).contains(location) {
+                panel.ignoresMouseEvents = false
+                state.isHoveringNotch = true
+                if settings.hoverToOpen {
+                    state.scheduleHoverExpand(
+                        delayMs: settings.hoverDelayMs,
+                        hasTrayFiles: !tray.items.isEmpty,
+                        settings: settings
+                    )
+                }
+            } else {
+                state.isHoveringNotch = false
+                state.cancelHoverExpand()
+                if !state.isDraggingOver {
+                    panel.ignoresMouseEvents = true
+                }
+            }
+        }
+    }
+
+    private func observeWindowAndScreenChanges() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let screen = self.targetScreen()
+                self.updateNotchGeometry(for: screen)
+                self.panel.setFrame(self.fixedPanelFrame(on: screen), display: true)
+            }
+        }
+
+        resignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.state.isExpanded && !self.state.isHoveringNotch && !self.state.isPinned && !self.state.isDraggingOut {
+                    self.state.collapseIfUnpinned()
+                }
+            }
+        }
+    }
+}
