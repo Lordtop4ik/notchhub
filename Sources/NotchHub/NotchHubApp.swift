@@ -32,6 +32,9 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app" { Diagnostics.shared.start(settings.language) }
+        systemHUD.volumeStepProvider = { [weak settings] in settings?.volumeStep ?? .standard }
+        systemHUD.brightnessStepProvider = { [weak settings] in settings?.brightnessStep ?? .standard }
         systemHUD.brightnessTriggerProvider = { [weak settings] in
             settings?.brightnessHUDTrigger ?? .manualOnly
         }
@@ -132,6 +135,7 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func openSettingsWindow() {
+        Diagnostics.shared.record(.settings_opened)
         windowController?.prepareForStandardWindow()
         state.collapseImmediately()
         if let existing = settingsWindow {
@@ -223,6 +227,9 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === onboardingWindow else { return }
+        if !UserDefaults.standard.bool(forKey: "nh.hasCompletedOnboarding") {
+            Diagnostics.shared.record(.onboarding_completed)
+        }
         UserDefaults.standard.set(true, forKey: "nh.hasCompletedOnboarding")
         permissions.stopLivePolling()
         onboardingWindow = nil

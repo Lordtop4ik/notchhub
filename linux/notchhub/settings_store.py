@@ -30,6 +30,13 @@ def autostart_desktop_path() -> Path:
 
 @dataclass
 class NotchSettings:
+    updates: bool = True
+    crashes: bool = True
+    analytics: bool = True
+    reviewed: bool = False
+    last_check: float = 0
+    last_version: str = ""
+    install_id: str = ""
     hover_to_open: bool = True
     hover_open_delay_ms: int = 160
     auto_open_tray_on_files: bool = True
@@ -65,6 +72,7 @@ class SettingsStore:
         self._dir = config_dir or xdg_config_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         self._path = self._dir / "settings.json"
+        self.on_saved = None
         self.settings = self._load()
 
     def _load(self) -> NotchSettings:
@@ -79,6 +87,8 @@ class SettingsStore:
         return NotchSettings()
 
     def save(self) -> None:
+        if not self.settings.analytics:
+            self.settings.install_id = ""
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(self.settings.to_dict(), indent=2, ensure_ascii=False),
@@ -86,9 +96,13 @@ class SettingsStore:
         )
         tmp.replace(self._path)
         self._sync_autostart()
+        if self.on_saved:
+            self.on_saved()
 
     def reset(self) -> None:
-        self.settings = NotchSettings()
+        old = self.settings
+        self.settings = NotchSettings(crashes=old.crashes, analytics=old.analytics, reviewed=old.reviewed,
+                                      last_version=old.last_version, install_id=old.install_id)
         self.save()
 
     def _sync_autostart(self) -> None:

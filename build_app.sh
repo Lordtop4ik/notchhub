@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="NotchHub"
 BUILD_DIR="$ROOT_DIR/.build/release"
-APP_BUNDLE="$ROOT_DIR/dist/${APP_NAME}.app"
+APP_BUNDLE="${OUTPUT_DIR:-$ROOT_DIR/dist}/${APP_NAME}.app"
 
 cd "$ROOT_DIR"
 swift build -c release
@@ -45,9 +45,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.1</string>
+    <string>1.0.2</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>SUFeedURL</key>
     <string>https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/appcast.xml</string>
     <key>SUPublicEDKey</key>
@@ -57,7 +57,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>SUVerifyUpdateBeforeExtraction</key>
     <true/>
     <key>SUEnableAutomaticChecks</key>
-    <false/>
+    <true/>
     <key>SUScheduledCheckInterval</key>
     <integer>86400</integer>
     <key>SUAllowsAutomaticUpdates</key>
@@ -83,6 +83,16 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 </dict>
 </plist>
 EOF
+
+python3 Scripts/telemetry_config.py "$APP_BUNDLE/Contents/Info.plist"
+binary="$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+uuid=$(dwarfdump --uuid "$binary" | awk '{print $2}')
+[[ -n "$uuid" && "$uuid" == "$(dwarfdump --uuid "$BUILD_DIR/$APP_NAME.dSYM" | awk '{print $2}')" ]]
+symbols="$ROOT_DIR/dist/symbols/$uuid/$APP_NAME.dSYM"
+ditto "$BUILD_DIR/$APP_NAME.dSYM" "$symbols"
+if [[ "${UPLOAD_SYMBOLS:-0}" == 1 ]]; then
+    sentry-cli debug-files upload --wait "$symbols"
+fi
 
 codesign --force --deep --sign - "$APP_BUNDLE"
 echo "Built: $APP_BUNDLE"

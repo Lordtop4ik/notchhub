@@ -393,28 +393,28 @@ struct NotchContainerView: View {
                 ZStack {
                     CoinFlipArtworkView(
                         artwork: media.artwork,
-                        trackChangeToken: media.trackChangeToken,
+                        trackChangeToken: media.artworkFlipToken,
                         isYouTube: media.source == .youtube,
                         accentColor: musicAccentColor,
-                        cornerRadius: CGFloat(settings.artworkCornerRadius)
+                        cornerRadius: CGFloat(settings.artworkCornerRadius),
+                        glowEnabled: settings.ambientGlow && media.isPlaying && !state.isExpanded
                     )
 
                     if state.isHoveringLeftArtwork {
                         Color.black.opacity(0.6)
+                            .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
                         Image(systemName: media.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(.white)
                     } else if !media.isPlaying {
                         Color.black.opacity(0.32)
+                            .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
                         Image(systemName: "play.fill")
                             .font(.system(size: 7.5, weight: .bold))
                             .foregroundStyle(.white.opacity(0.9))
                     }
                 }
                 .frame(width: 20, height: 20)
-                .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
-                .artworkGlow(media.artwork, cornerRadius: CGFloat(settings.artworkCornerRadius),
-                             enabled: settings.ambientGlow && media.isPlaying && !state.isExpanded)
                 .scaleEffect(state.isHoveringLeftArtwork ? 1.1 : 1.0)
                 .animation(.easeOut(duration: 0.14), value: state.isHoveringLeftArtwork)
             }
@@ -742,13 +742,16 @@ private struct DownloadBubble: View {
     }
 }
 
-private struct CoinFlipArtworkView: View {
+struct CoinFlipArtworkView: View {
     let artwork: NSImage?
     let trackChangeToken: Int
     let isYouTube: Bool
     let accentColor: Color
     let cornerRadius: CGFloat
 
+    let glowEnabled: Bool
+
+    @State private var settledToken: Int?
     @State private var frontArtwork: NSImage?
     @State private var backArtwork: NSImage?
     @State private var showingFront: Bool = true
@@ -761,29 +764,39 @@ private struct CoinFlipArtworkView: View {
             front: { faceView(image: frontArtwork) },
             back: { faceView(image: backArtwork) }
         )
+        .artworkGlow(artwork, cornerRadius: cornerRadius, enabled: glowEnabled,
+                     settled: settledToken == trackChangeToken)
         .onAppear {
+            settledToken = trackChangeToken
             frontArtwork = artwork
             backArtwork = artwork
         }
-        .onChange(of: trackChangeToken) { _, _ in
-            // Place new artwork on the hidden face and perform a single smooth 180° left flip around OY
-            if showingFront {
-                backArtwork = artwork
+        .onChange(of: Face(image: artwork, token: trackChangeToken)) { previous, next in
+            if previous.token != next.token, next.image != nil {
+                flip(to: next.image)
             } else {
-                frontArtwork = artwork
-            }
-            showingFront.toggle()
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.84)) {
-                flipDegrees -= 180
+                if next.image == nil { settledToken = next.token }
+                if showingFront { frontArtwork = next.image } else { backArtwork = next.image }
             }
         }
-        .onChange(of: artwork) { _, newImage in
-            // Update whichever face is currently visible when async artwork finishes loading
-            if showingFront {
-                frontArtwork = newImage
-            } else {
-                backArtwork = newImage
-            }
+    }
+
+    private struct Face: Equatable {
+        let image: NSImage?
+        let token: Int
+    }
+
+    private func flip(to image: NSImage?) {
+        if showingFront { backArtwork = image } else { frontArtwork = image }
+        showingFront.toggle()
+        let destination = flipDegrees - 180
+        let token = trackChangeToken
+        withAnimation(.timingCurve(0.3, 0, 0.2, 1, duration: 0.46), completionCriteria: .logicallyComplete) {
+            flipDegrees = destination
+        } completion: {
+            // A previous animation can finish while another track is already turning.
+            guard flipDegrees == destination else { return }
+            settledToken = token
         }
     }
 
@@ -829,21 +842,14 @@ private struct CoinFlipSurface<Front: View, Back: View>: View, @MainActor Animat
         set { angle = newValue }
     }
 
-    private var isFrontVisible: Bool {
-        let normalized = angle.truncatingRemainder(dividingBy: 360)
-        let absAngle = abs(normalized)
-        return absAngle < 90 || absAngle > 270
-    }
-
     var body: some View {
+        let turns = (angle / 180).rounded()
+        let visibleAngle = angle - turns * 180
         ZStack {
-            front()
-                .opacity(isFrontVisible ? 1 : 0)
-            back()
-                .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
-                .opacity(isFrontVisible ? 0 : 1)
+            if Int(turns).isMultiple(of: 2) { front() } else { back() }
         }
-        .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
+        .rotation3DEffect(.degrees(visibleAngle), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
+        .drawingGroup()
     }
 }
 

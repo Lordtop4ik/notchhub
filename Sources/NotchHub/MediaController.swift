@@ -16,6 +16,20 @@ enum MediaSource: String, Equatable {
     case none = ""
 }
 
+// Only a resolved cover for a different track can advance the animation.
+// Repeated player polls, replacement app icons and retries never advance it.
+struct CoverSequence {
+    private var track: String?
+    private(set) var token = 0
+
+    mutating func accept(_ query: String) {
+        let key = query.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !key.isEmpty, key != track else { return }
+        if track != nil { token += 1 }
+        track = key
+    }
+}
+
 @MainActor
 @Observable
 final class MediaController {
@@ -32,7 +46,16 @@ final class MediaController {
     var isPausedGraceActive: Bool = false
     var position: Double = 0
     var duration: Double = 0
-    var artwork: NSImage?
+    var artwork: NSImage? {
+        didSet { if artwork == nil { yandexCover = CoverSequence() } }
+    }
+    private var yandexCover = CoverSequence()
+    var artworkFlipToken: Int { waitsForCover ? yandexCover.token : trackChangeToken }
+
+    private func acceptCover(_ image: NSImage, key: String) {
+        if waitsForCover { yandexCover.accept(key) }
+        artwork = image
+    }
     var trackChangeToken: Int = 0
     private(set) var isTrackChangePeekActive = false
 
@@ -73,6 +96,8 @@ final class MediaController {
     private(set) var pendingSeekFraction: Double?
     private var seekPendingUntil = Date.distantPast
     private var lastProgressTick = ProcessInfo.processInfo.systemUptime
+    var waitsForCover: Bool { activeBundleID == Self.yandexID }
+
     private static let yandexID = "ru.yandex.desktop.music"
     private var observers: [NSObjectProtocol] = []
     private var audioPollTimer: Timer?
@@ -278,10 +303,10 @@ final class MediaController {
                 lastArtworkURLString = nil
                 lastArtworkLookupKey = nil
                 if let img = NSImage(data: data) {
-                    self.artwork = img
+                    acceptCover(img, key: "\(resolvedArtist) \(snap.title)")
                 }
             }
-        } else if clientChanged || trackChanged {
+        } else if clientChanged || (trackChanged && bid != Self.yandexID) {
             lastArtworkDataHash = 0
             lastArtworkURLString = nil
             lastArtworkLookupKey = nil
@@ -295,7 +320,9 @@ final class MediaController {
         }
 
         if bid == Self.yandexID, snap.artworkData?.isEmpty != false, !snap.title.isEmpty {
-            lookupMultiProviderArtwork(query: "\(snap.artist) \(snap.title)", preferYandexAPI: true)
+            lookupMultiProviderArtwork(query: "\(snap.artist) \(snap.title)", preferYandexAPI: true,
+                                       fallbackIcon: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid)
+                                           .map { NSWorkspace.shared.icon(forFile: $0.path) })
         }
 
         if Date() >= manualPauseCooldownUntil {
@@ -701,7 +728,7 @@ final class MediaController {
         // 1. For non-browser desktop/Electron media apps, try universal AX player-bar extraction first
         // (works across Yandex Music, Tidal, Deezer, SoundCloud, VLC, etc. without per-app hardcoding).
         if !isBrowser, let app,
-           let axInfo = Self.readUniversalMediaAXState(for: app.processIdentifier, logDetails: yandexAXLogCount < 4) {
+           let axInfo = Self.readUniversalMediaAXState(for: app.processIdentifier, logDetails: yandexAXLogCount < 4, yandex: bundleID == Self.yandexID) {
             if yandexAXLogCount < 4 { yandexAXLogCount += 1 }
             let prevTitle = self.title
             let trackChanged = (self.title != axInfo.title || self.artist != axInfo.artist)
@@ -720,14 +747,15 @@ final class MediaController {
                 updatePlayerPosition(axInfo, changedTrack: prevTitle != self.title)
             }
             if isPlaying { notifyTrackChangedIfNeeded(previousTitle: prevTitle, newTitle: self.title) }
-            if !axInfo.title.isEmpty {
-                let query = axInfo.artist.isEmpty ? axInfo.title : "\(axInfo.artist) \(axInfo.title)"
+            if !axInfo.title.isEmpty || axInfo.albumID != nil {
+                let query = axInfo.title.isEmpty ? "" : "\(axInfo.artist) \(axInfo.title)"
                 let preferYandex = bundleID.localizedCaseInsensitiveContains("yandex")
                 lookupMultiProviderArtwork(
                     query: query,
                     preferYandexAPI: preferYandex,
                     fallbackIcon: appIcon,
-                    clearCurrentArtworkOnStart: trackChanged
+                    clearCurrentArtworkOnStart: trackChanged && !preferYandex,
+                    albumID: axInfo.albumID
                 )
             } else if lastArtworkLookupKey == nil, self.artwork == nil, let appIcon {
                 self.artwork = appIcon
@@ -927,7 +955,7 @@ final class MediaController {
             self.duration = 0
             self.position = 0
         }
-        if let icon, lastArtworkURLString == nil, lastArtworkLookupKey == nil, self.source != .youtube {
+        if artwork == nil, let icon, lastArtworkURLString == nil, lastArtworkLookupKey == nil, self.source != .youtube {
             self.artwork = icon
         }
     }
@@ -1018,10 +1046,15 @@ final class MediaController {
         query: String,
         preferYandexAPI: Bool,
         fallbackIcon: NSImage? = nil,
-        clearCurrentArtworkOnStart: Bool = false
+        clearCurrentArtworkOnStart: Bool = false,
+        albumID: String? = nil
     ) {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty || albumID != nil else { return }
+        // A redraw can briefly hide the title. Do not cancel or replay the same album.
+        if query.isEmpty, let albumID, lastArtworkLookupKey?.hasPrefix("album:\(albumID) ") == true,
+           artworkRetryAfter == nil { return }
+        let key = albumID.map { "album:\($0) " + query } ?? query
         if key == lastArtworkLookupKey {
             guard let retry = artworkRetryAfter, Date() >= retry else { return }
         }
@@ -1029,7 +1062,7 @@ final class MediaController {
         artworkRetryAfter = nil
         lastArtworkLookupKey = key
         if let cached = coverCache.object(forKey: key as NSString) {
-            self.artwork = cached
+            acceptCover(cached, key: key)
             return
         }
         if clearCurrentArtworkOnStart {
@@ -1039,29 +1072,43 @@ final class MediaController {
         }
 
         artworkLookupTask = Task { [weak self] in
-            let providers = preferYandexAPI ? ["yandex", "itunes", "deezer"] : ["itunes", "deezer"]
+            var providers = preferYandexAPI ? ["yandex", "itunes", "deezer"] : ["itunes", "deezer"]
+            if query.isEmpty { providers.removeAll() }
+            if albumID != nil { providers.insert("album", at: 0) }
             for provider in providers {
                 guard !Task.isCancelled, self?.lastArtworkLookupKey == key else { return }
                 let candidate: String?
                 switch provider {
-                case "yandex": candidate = await Self.fetchYandexMusicArtworkURL(query: key)
-                case "itunes": candidate = await Self.fetchITunesArtworkURL(query: key)
-                default: candidate = await Self.fetchDeezerArtworkURL(query: key)
+                case "album":
+                    guard let albumID else { continue }
+                    candidate = await Self.fetchYandexAlbumCover(albumID)
+                case "yandex": candidate = await Self.fetchYandexMusicArtworkURL(query: query)
+                case "itunes": candidate = await Self.fetchITunesArtworkURL(query: query)
+                default: candidate = await Self.fetchDeezerArtworkURL(query: query)
                 }
                 guard let candidate, let url = URL(string: candidate),
-                      let (data, response) = try? await URLSession.shared.data(from: url),
+                      let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3)),
                       (response as? HTTPURLResponse)?.statusCode == 200,
                       let image = NSImage(data: data), image.isValid else { continue }
                 guard !Task.isCancelled, let self, self.lastArtworkLookupKey == key else { return }
                 self.coverCache.setObject(image, forKey: key as NSString)
-                self.artwork = image
+                self.acceptCover(image, key: key)
                 NotchLogger.log("Artwork", "loaded cover via \(provider)")
                 return
             }
             guard !Task.isCancelled, self?.lastArtworkLookupKey == key else { return }
-            self?.artworkRetryAfter = Date().addingTimeInterval(30)
+            if preferYandexAPI { self?.artwork = fallbackIcon }
+            self?.artworkRetryAfter = Date().addingTimeInterval(preferYandexAPI ? 8 : 30)
             NotchLogger.log("Artwork", "no cover available, waiting before retry")
         }
+    }
+
+    private nonisolated static func fetchYandexAlbumCover(_ id: String) async -> String? {
+        guard let url = URL(string: "https://api.music.yandex.net/albums/\(id)"),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3)),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let album = json["result"] as? [String: Any] else { return nil }
+        return YandexPlayer.coverURL(album)?.absoluteString
     }
 
     private nonisolated static func fetchYandexMusicArtworkURL(query: String) async -> String? {
@@ -1072,7 +1119,7 @@ final class MediaController {
             URLQueryItem(name: "page", value: "0")
         ]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3)),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = json["result"] as? [String: Any],
               let tracks = result["tracks"] as? [String: Any],
@@ -1095,7 +1142,7 @@ final class MediaController {
             URLQueryItem(name: "limit", value: "1")
         ]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3)),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = json["results"] as? [[String: Any]],
               let first = results.first,
@@ -1112,7 +1159,7 @@ final class MediaController {
             URLQueryItem(name: "limit", value: "1")
         ]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3)),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = json["data"] as? [[String: Any]],
               let first = list.first,
@@ -1781,9 +1828,10 @@ final class MediaController {
         let position: Double
         let duration: Double
         let isPlaying: Bool?
+        let albumID: String?
     }
 
-    private static func readUniversalMediaAXState(for pid: pid_t, logDetails: Bool) -> YandexAXState? {
+    private static func readUniversalMediaAXState(for pid: pid_t, logDetails: Bool, yandex: Bool = false) -> YandexAXState? {
         guard AXIsProcessTrusted() else { return nil }
         let appElem = AXUIElementCreateApplication(pid)
         // Enable Chromium/Electron accessibility tree so player controls & metadata DOM are exposed
@@ -1807,7 +1855,7 @@ final class MediaController {
         var imageCoverTitle: String = ""
         var recentPlayerTexts: [String] = []
         var sawTransportButton = false
-        var debugSamples: [String] = []
+        var player = YandexPlayer()
         var visited = 0
 
         let uiNoise: Set<String> = [
@@ -1865,16 +1913,21 @@ final class MediaController {
                 let vStr = (vRef as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let d = (dRef as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-                if logDetails && (!t.isEmpty || !d.isEmpty || !vStr.isEmpty) && role != "AXGroup" {
-                    debugSamples.append("\(role)[t=\(t.prefix(36))|d=\(d.prefix(48))|v=\(vStr.prefix(36))]")
-                    if debugSamples.count > 40 { debugSamples.removeFirst() }
+                if yandex && role != "AXSlider" {
+                    var link: CFTypeRef?
+                    if role == "AXLink" {
+                        AXUIElementCopyAttributeValue(el, kAXURLAttribute as CFString, &link)
+                    }
+                    let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+                    let label = !d.isEmpty ? d : (!t.isEmpty ? t : vStr)
+                    player.visit(role: role, label: label, depth: depth, url: url)
                 }
 
                 // Check prefixed Track/Artist on AXLink, AXButton, AXGroup (both description and title)
                 if role == "AXLink" || role == "AXButton" || role == "AXGroup" {
                     for candidate in [d, t] where !candidate.isEmpty {
                         let parsed = extractPrefixed(candidate)
-                        if let title = parsed.title, !title.isEmpty { foundTitle = title }
+                        if let title = parsed.title, !title.isEmpty, !yandex || role == "AXLink" { foundTitle = title }
                         if let artist = parsed.artist, !artist.isEmpty { foundArtist = artist }
                     }
                 }
@@ -1893,7 +1946,9 @@ final class MediaController {
                     AXUIElementCopyAttributeValue(el, kAXMaxValueAttribute as CFString, &maxRef)
                     let maxVal = (maxRef as? NSNumber)?.doubleValue ?? 0
                     let curVal = (vRef as? NSNumber)?.doubleValue ?? 0
-                    if maxVal > 10, PlaybackSlider.isTimeline(label: "\(t) \(d)", maximum: maxVal, duration: maxVal) {
+                    let timeline = PlaybackSlider.isTimeline(label: "\(t) \(d)", maximum: maxVal, duration: maxVal)
+                    if yandex { player.visit(role: role, label: "", depth: depth, timeline: timeline) }
+                    if maxVal > 10, timeline {
                         sliderDur = maxVal
                         sliderPos = curVal
                     }
@@ -1936,11 +1991,14 @@ final class MediaController {
 
         walk(window, depth: 0)
 
-        // Fallback for Yandex Music My Vibe fullscreen panel (where bottom player AXLinks are hidden)
+        if yandex, let current = player.title, !current.isEmpty {
+            foundTitle = current
+            if let artist = player.artist { foundArtist = artist }
+        }
         if foundTitle.isEmpty {
             if !imageCoverTitle.isEmpty {
                 foundTitle = imageCoverTitle
-            } else if sawTransportButton, !recentPlayerTexts.isEmpty {
+            } else if !yandex, sawTransportButton, !recentPlayerTexts.isEmpty {
                 // In My Vibe, the marquee pill right before Pause/Play holds track title (and artist)
                 let tail = recentPlayerTexts.suffix(3)
                 if let last = tail.last {
@@ -1976,16 +2034,13 @@ final class MediaController {
         }
 
         if logDetails {
-            NotchLogger.log("UniversalAX", "parsed: title='\(foundTitle)' artist='\(foundArtist)' pos=\(Int(pos)) dur=\(Int(dur)) playing=\(String(describing: isPlaying)) visited=\(visited)")
-            if foundTitle.isEmpty && !debugSamples.isEmpty {
-                NotchLogger.log("UniversalAX", "tail samples: \(debugSamples.suffix(15).joined(separator: " ; "))")
-            }
+            NotchLogger.log("UniversalAX", "track=\(!foundTitle.isEmpty) timelineTitle=\(player.title != nil) album=\(player.albumID != nil) duration=\(Int(dur))")
         }
 
-        if foundTitle.isEmpty && dur == 0 && isPlaying == nil {
+        if foundTitle.isEmpty && player.albumID == nil && dur == 0 && isPlaying == nil {
             return nil
         }
-        return YandexAXState(title: foundTitle, artist: foundArtist, position: pos, duration: dur, isPlaying: isPlaying)
+        return YandexAXState(title: foundTitle, artist: foundArtist, position: pos, duration: dur, isPlaying: isPlaying, albumID: player.albumID)
     }
 
     private static func parseHumanDuration(_ text: String) -> Double? {

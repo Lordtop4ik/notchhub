@@ -10,7 +10,10 @@ final class AppUpdates {
 
     var updater: SPUUpdater { controller.updater }
 
-    func check() { controller.checkForUpdates(nil) }
+    func check() {
+        Diagnostics.shared.record(.update_check)
+        controller.checkForUpdates(nil)
+    }
 }
 
 struct UpdateSettings: View {

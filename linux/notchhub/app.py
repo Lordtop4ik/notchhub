@@ -15,6 +15,8 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import __app_name__, __version__
 from .notch_window import NotchWindow
+from .diagnostics import Diagnostics
+from .settings_dialog import review_privacy
 from .settings_store import SettingsStore
 
 
@@ -65,11 +67,22 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
 
     store = SettingsStore()
+    first = not store.settings.reviewed
+    if first:
+        review_privacy(store)
+    tray = QSystemTrayIcon(_make_tray_icon(), app)
+    diagnostics = Diagnostics(store, tray)
+    diagnostics.install()
+    if first:
+        diagnostics.event("onboarding_completed")
+    if store.settings.last_version and store.settings.last_version != __version__:
+        diagnostics.event("updated")
+    store.settings.last_version = __version__
+    store.save()
     window = NotchWindow(store)
     window.show()
 
     # System tray menu (Ubuntu GNOME AppIndicator)
-    tray = QSystemTrayIcon(_make_tray_icon(), app)
     tray.setToolTip(f"{__app_name__} {__version__}")
 
     menu = QMenu()

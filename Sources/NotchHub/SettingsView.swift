@@ -218,9 +218,24 @@ struct SettingsView: View {
                 }
             }
 
+            settingsCard {
+                AdjustmentStepField(title: lang.t("Volume step", "Шаг громкости"),
+                                    lang: lang, step: $settings.volumeStep)
+                Divider()
+                AdjustmentStepField(title: lang.t("Brightness step", "Шаг яркости"),
+                                    lang: lang, step: $settings.brightnessStep)
+                Text(lang.t("1–100% per key press. Hold ⌥⇧ for a quarter step. Requires Accessibility access.",
+                            "От 1 до 100% за нажатие клавиши. С ⌥⇧ шаг вчетверо меньше. Нужен универсальный доступ."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if Bundle.main.bundleURL.pathExtension == "app" {
                 settingsCard { UpdateSettings(lang: lang) }
             }
+
+            settingsCard { PrivacySettings(lang: lang) }
 
             settingsCard {
                 HStack {
@@ -240,7 +255,7 @@ struct SettingsView: View {
                     Button(lang.t("Reset All", "Сбросить"), role: .destructive) {
                         settings.resetAllSettings()
                         if Bundle.main.bundleURL.pathExtension == "app" {
-                            AppUpdates.shared.updater.automaticallyChecksForUpdates = false
+                            AppUpdates.shared.updater.automaticallyChecksForUpdates = true
                         }
                     }
                     .controlSize(.small)

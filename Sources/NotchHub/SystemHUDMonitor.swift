@@ -43,6 +43,8 @@ final class SystemHUDMonitor {
     var activeHUD: ActiveSystemHUD?
     var batteryPercent: Int = 100
     var isCharging: Bool = false
+    var volumeStepProvider: () -> AdjustmentStep = { .standard }
+    var brightnessStepProvider: () -> AdjustmentStep = { .standard }
     var brightnessTriggerProvider: () -> BrightnessHUDTrigger = { .manualOnly }
 
     private var dismissTask: Task<Void, Never>?
@@ -169,19 +171,16 @@ final class SystemHUDMonitor {
         guard keyState == 0x0a else { return false }
 
         let fineStep = flags.contains(.option) && flags.contains(.shift)
-        let step: Float = fineStep ? (1.0 / 64.0) : (1.0 / 16.0)
 
         switch keyCode {
-        case 0: // Volume Up
-            return adjustSystemVolume(delta: step)
-        case 1: // Volume Down
-            return adjustSystemVolume(delta: -step)
-        case 7: // Mute toggle
+        case 0, 1:
+            let step = volumeStepProvider().delta(fine: fineStep)
+            return adjustSystemVolume(delta: keyCode == 0 ? step : -step)
+        case 2, 3:
+            let step = brightnessStepProvider().delta(fine: fineStep)
+            return adjustDisplayBrightness(delta: keyCode == 2 ? step : -step)
+        case 7:
             return toggleSystemMute()
-        case 2: // Brightness Up
-            return adjustDisplayBrightness(delta: step)
-        case 3: // Brightness Down
-            return adjustDisplayBrightness(delta: -step)
         default:
             return false
         }

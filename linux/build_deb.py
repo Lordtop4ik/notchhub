@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import sys
 import io
 import os
 import tarfile
@@ -11,7 +13,7 @@ import time
 from pathlib import Path
 
 PACKAGE_NAME = "notchhub"
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 ARCH = "all"
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -155,6 +157,11 @@ def build_deb(output_path: Path | None = None) -> Path:
     for py_file in sorted(SRC_PKG.glob("*.py")):
         rel = f"usr/lib/notchhub/notchhub/{py_file.name}"
         payload.append((rel, py_file.read_bytes(), 0o644))
+
+    sys.path.insert(0, str(PROJECT_ROOT / "Scripts"))
+    from telemetry_config import public_config
+    config = json.dumps(public_config("linux")).encode()
+    payload.append(("usr/lib/notchhub/notchhub/telemetry.json", config, 0o644))
 
     # 3. Desktop entry & SVG icon
     payload.append(

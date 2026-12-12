@@ -140,31 +140,61 @@ final class SettingsStore {
 
     // Nook widgets (8 modular widgets)
     var showMediaWidget: Bool {
-        didSet { defaults.set(showMediaWidget, forKey: "nh.showMediaWidget") }
+        didSet {
+            defaults.set(showMediaWidget, forKey: "nh.showMediaWidget")
+            if showMediaWidget && !oldValue { Diagnostics.shared.record(.media) }
+        }
     }
     var showMirrorWidget: Bool {
-        didSet { defaults.set(showMirrorWidget, forKey: "nh.showMirrorWidget") }
+        didSet {
+            defaults.set(showMirrorWidget, forKey: "nh.showMirrorWidget")
+            if showMirrorWidget && !oldValue { Diagnostics.shared.record(.mirror) }
+        }
     }
     var showCalendarWidget: Bool {
-        didSet { defaults.set(showCalendarWidget, forKey: "nh.showCalendarWidget") }
+        didSet {
+            defaults.set(showCalendarWidget, forKey: "nh.showCalendarWidget")
+            if showCalendarWidget && !oldValue { Diagnostics.shared.record(.calendar) }
+        }
     }
     var showNotesWidget: Bool {
-        didSet { defaults.set(showNotesWidget, forKey: "nh.showNotesWidget") }
+        didSet {
+            defaults.set(showNotesWidget, forKey: "nh.showNotesWidget")
+            if showNotesWidget && !oldValue { Diagnostics.shared.record(.notes) }
+        }
     }
     var showTimerWidget: Bool {
-        didSet { defaults.set(showTimerWidget, forKey: "nh.showTimerWidget") }
+        didSet {
+            defaults.set(showTimerWidget, forKey: "nh.showTimerWidget")
+            if showTimerWidget && !oldValue { Diagnostics.shared.record(.timer) }
+        }
     }
     var showTasksWidget: Bool {
-        didSet { defaults.set(showTasksWidget, forKey: "nh.showTasksWidget") }
+        didSet {
+            defaults.set(showTasksWidget, forKey: "nh.showTasksWidget")
+            if showTasksWidget && !oldValue { Diagnostics.shared.record(.tasks) }
+        }
     }
     var showClipboardWidget: Bool {
-        didSet { defaults.set(showClipboardWidget, forKey: "nh.showClipboardWidget") }
+        didSet {
+            defaults.set(showClipboardWidget, forKey: "nh.showClipboardWidget")
+            if showClipboardWidget && !oldValue { Diagnostics.shared.record(.clipboard) }
+        }
     }
     var showShortcutsWidget: Bool {
-        didSet { defaults.set(showShortcutsWidget, forKey: "nh.showShortcutsWidget") }
+        didSet {
+            defaults.set(showShortcutsWidget, forKey: "nh.showShortcutsWidget")
+            if showShortcutsWidget && !oldValue { Diagnostics.shared.record(.shortcuts) }
+        }
     }
 
     // Live Activities
+    var volumeStep: AdjustmentStep {
+        didSet { defaults.set(volumeStep.percent, forKey: "nh.volumeStep") }
+    }
+    var brightnessStep: AdjustmentStep {
+        didSet { defaults.set(brightnessStep.percent, forKey: "nh.brightnessStep") }
+    }
     var liveVolumeHUD: Bool {
         didSet { defaults.set(liveVolumeHUD, forKey: "nh.liveVolumeHUD") }
     }
@@ -196,6 +226,7 @@ final class SettingsStore {
         didSet {
             defaults.set(liveDownloads, forKey: "nh.liveDownloads")
             defaults.set(liveDownloads ? downloadIdentity : nil, forKey: "nh.downloadConsent")
+            if liveDownloads && !oldValue { Diagnostics.shared.record(.downloads) }
             if oldValue != liveDownloads { onDownloadsChanged?(liveDownloads) }
         }
     }
@@ -322,6 +353,8 @@ final class SettingsStore {
         self.showClipboardWidget = defaults.object(forKey: "nh.showClipboardWidget") as? Bool ?? false
         self.showShortcutsWidget = defaults.object(forKey: "nh.showShortcutsWidget") as? Bool ?? false
 
+        self.volumeStep = AdjustmentStep(stored: defaults.double(forKey: "nh.volumeStep"))
+        self.brightnessStep = AdjustmentStep(stored: defaults.double(forKey: "nh.brightnessStep"))
         self.liveVolumeHUD = defaults.object(forKey: "nh.liveVolumeHUD") as? Bool ?? true
         self.liveBrightnessHUD = defaults.object(forKey: "nh.liveBrightnessHUD") as? Bool ?? true
         self.brightnessHUDTriggerRaw = defaults.string(forKey: "nh.brightnessHUDTrigger") ?? BrightnessHUDTrigger.manualOnly.rawValue
@@ -361,6 +394,8 @@ final class SettingsStore {
         showClipboardWidget = false
         showShortcutsWidget = false
 
+        volumeStep = .standard
+        brightnessStep = .standard
         liveVolumeHUD = true
         liveBrightnessHUD = true
         brightnessHUDTrigger = .manualOnly

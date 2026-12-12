@@ -20,6 +20,39 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from .settings_store import SettingsStore
+from .diagnostics import NOTICE
+
+
+def privacy_controls(form, settings):
+    controls = {}
+    for key, title in (("updates", "Check GitHub daily for updates"),
+                       ("crashes", "Crash reports"), ("analytics", "Usage analytics")):
+        box = QCheckBox(title)
+        box.setChecked(getattr(settings, key))
+        form.addRow(box)
+        controls[key] = box
+    notice = QLabel(NOTICE)
+    notice.setWordWrap(True)
+    form.addRow(notice)
+    return controls
+
+
+def review_privacy(store):
+    dialog = QDialog()
+    dialog.setWindowTitle("Updates and privacy")
+    dialog.setMinimumWidth(420)
+    form = QFormLayout(dialog)
+    controls = privacy_controls(form, store.settings)
+    save = QPushButton("Save choices")
+    save.clicked.connect(dialog.accept)
+    disable = QPushButton("Disable all")
+    disable.clicked.connect(dialog.reject)
+    form.addRow(disable, save)
+    accepted = dialog.exec() == QDialog.DialogCode.Accepted
+    for key, box in controls.items():
+        setattr(store.settings, key, accepted and box.isChecked())
+    store.settings.reviewed = True
+    store.save()
 
 
 class SettingsDialog(QDialog):
@@ -70,6 +103,7 @@ class SettingsDialog(QDialog):
         gen_form.addRow(self._downloads_cb)
         gen_form.addRow(self._battery_cb)
         gen_form.addRow("Top Offset (GNOME bar):", self._top_offset)
+        self._privacy = privacy_controls(gen_form, self._store.settings)
         tabs.addTab(gen, "General")
 
         # --- Live Activities / Appearance tab ---
@@ -108,6 +142,7 @@ class SettingsDialog(QDialog):
         self._w_clipboard = QCheckBox("Clipboard History")
         self._w_actions = QCheckBox("Quick Actions")
         for cb in (
+            *self._privacy.values(),
             self._w_music,
             self._w_calendar,
             self._w_timer,
@@ -140,6 +175,8 @@ class SettingsDialog(QDialog):
     def _load_into_ui(self) -> None:
         self._loading = True
         s = self._store.settings
+        for key, box in self._privacy.items():
+            box.setChecked(getattr(s, key))
         self._hover_cb.setChecked(s.hover_to_open)
         self._auto_tray_cb.setChecked(s.auto_open_tray_on_files)
         self._autostart_cb.setChecked(s.launch_at_login)
@@ -163,6 +200,7 @@ class SettingsDialog(QDialog):
 
     def _connect_signals(self) -> None:
         for cb in (
+            *self._privacy.values(),
             self._hover_cb,
             self._auto_tray_cb,
             self._autostart_cb,
@@ -187,6 +225,8 @@ class SettingsDialog(QDialog):
         if self._loading:
             return
         s = self._store.settings
+        for key, box in self._privacy.items():
+            setattr(s, key, box.isChecked())
         s.hover_to_open = self._hover_cb.isChecked()
         s.auto_open_tray_on_files = self._auto_tray_cb.isChecked()
         s.launch_at_login = self._autostart_cb.isChecked()

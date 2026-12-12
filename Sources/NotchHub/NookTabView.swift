@@ -92,41 +92,50 @@ struct NookTabView: View {
                 Button {
                     media.openPlayerApp()
                 } label: {
-                    ZStack {
-                        if let art = media.artwork {
-                            Image(nsImage: art)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        } else if media.source == .youtube {
-                            LinearGradient(
-                                colors: [Color.red, Color.red.opacity(0.68)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            Image(systemName: "play.rectangle.fill")
-                                .font(.system(size: 24, weight: .medium))
-                                .foregroundStyle(.white)
+                    Group {
+                        if media.waitsForCover, let art = media.artwork {
+                            CoinFlipArtworkView(artwork: art, trackChangeToken: media.artworkFlipToken,
+                                                isYouTube: false, accentColor: glowColor, cornerRadius: 13,
+                                                glowEnabled: settings.ambientGlow && media.isPlaying && isNotchExpanded)
                         } else {
-                            LinearGradient(
-                                colors: [glowColor.opacity(0.85), Color(white: 0.14)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            Image(systemName: "music.note")
-                                .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.9))
+                            ZStack {
+                                if let art = media.artwork {
+                                    Image(nsImage: art)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                } else if media.source == .youtube {
+                                    LinearGradient(
+                                        colors: [Color.red, Color.red.opacity(0.68)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    Image(systemName: "play.rectangle.fill")
+                                        .font(.system(size: 24, weight: .medium))
+                                        .foregroundStyle(.white)
+                                } else {
+                                    LinearGradient(
+                                        colors: [glowColor.opacity(0.85), Color(white: 0.14)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    Image(systemName: "music.note")
+                                        .font(.system(size: 22, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.9))
+                                }
+                            }
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .artworkGlow(media.artwork, cornerRadius: 13,
+                                         enabled: settings.ambientGlow && media.isPlaying && isNotchExpanded)
                         }
                     }
                     .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .overlay(alignment: .bottomTrailing) {
                         if media.source != .none {
                             mediaSourceBadge
                                 .offset(x: 4, y: 4)
                         }
                     }
-                    .artworkGlow(media.artwork, cornerRadius: 13,
-                                 enabled: settings.ambientGlow && media.isPlaying && isNotchExpanded)
                 }
                 .buttonStyle(.plain)
 

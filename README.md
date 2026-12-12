@@ -7,7 +7,7 @@ NotchHub puts playback controls, a file tray and small widgets at the top of you
 | Platform | Download | Requirements |
 | --- | --- | --- |
 | macOS | [NotchHub.dmg](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/NotchHub-macOS-dev.dmg) | Apple silicon, macOS 14 or later |
-| Linux | [NotchHub 1.0.4.deb](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/notchhub_1.0.4_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
+| Linux | [NotchHub 1.0.5.deb](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/notchhub_1.0.5_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
 
 Both downloads are **pre-release builds**. Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
 
@@ -30,9 +30,11 @@ When a player omits its cover, NotchHub may send the artist and track title to Y
 
 **To share a file**, drag it onto the collapsed island. Drop on **AirDrop** to choose a recipient in macOS, or on **Tray** to keep a local copy. Dropping into the open Tray adds the file there.
 
+In **Settings → General**, set independent volume and brightness key steps from 1 to 100% with up to two decimal places. Both default to 6.25%. Hold ⌥⇧ for a quarter step. Requires Accessibility access.
+
 ### Updates and downloads
 
-Install **1.0.1** from the DMG once if you use an older build. Open **Settings → General → Software Updates** and click **Check Now** or enable daily background checks. Checks are off by default. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from this development channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
+Install **1.0.2** from the DMG once if you use an older build. Open **Settings → General → Software Updates** and click **Check Now** or let NotchHub check daily in the background. Daily checks are on by default and can be turned off here. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from this development channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
 
 Hover over a transfer for speed and downloaded bytes. If the source publishes a reliable total through macOS, the ring shows progress and the details include a percentage and estimated time remaining. For concurrent transfers, each file must have a known total. A pause alone never triggers a completion checkmark.
 
@@ -41,7 +43,7 @@ Hover over a transfer for speed and downloaded bytes. If the source publishes a 
 From the directory containing the downloaded package, run
 
 ```sh
-sudo apt install ./notchhub_1.0.4_all.deb
+sudo apt install ./notchhub_1.0.5_all.deb
 notchhub
 ```
 
@@ -69,3 +71,9 @@ python3 linux/build_deb.py
 ```
 
 Find the build outputs in `dist/`. The combined project lives on `main`, with `dev-macos` and `dev-linux` for platform work.
+
+### Privacy in development builds (macOS 1.0.2 and Linux 1.0.5)
+
+Review the three default-on options before the first transmission. Change them independently at the bottom of **Settings → General**. GitHub checks run daily. Linux only announces newer packages. An existing opt-out is respected.
+
+Crash reporting saves the faulting stack, OS, architecture, build and recent technical actions locally. macOS reads the previous process's Apple IPS report on relaunch if available. Linux captures unhandled Python exceptions, excluding native Qt crashes. With public project configuration, reports go to Sentry and PostHog counts launches, setup, feature enables and updates with a random installation ID. No replay, screenshots, track names, file paths, exception text or user content are included in these events. Network providers can see the connection IP. Turning off reporting removes local exports. Turning off analytics clears the ID. No offline retry queue is kept. [Configuration and local diagnosis](Scripts/DIAGNOSTICS.md).

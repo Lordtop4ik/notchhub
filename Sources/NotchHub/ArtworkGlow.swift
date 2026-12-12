@@ -3,13 +3,13 @@ import SwiftUI
 extension View {
     /// Diffuse only the visible edge of the aspect-filled cover. The centre
     /// stays out of the glow even when it contains bright text or a logo.
-    func artworkGlow(_ artwork: NSImage?, cornerRadius: CGFloat, enabled: Bool) -> some View {
-        artworkGlow(cornerRadius: cornerRadius, enabled: enabled && artwork != nil) {
+    func artworkGlow(_ artwork: NSImage?, cornerRadius: CGFloat, enabled: Bool, settled: Bool = true) -> some View {
+        artworkGlow(cornerRadius: cornerRadius, enabled: enabled && artwork != nil, settled: settled) {
             if let artwork { Image(nsImage: artwork).resizable().scaledToFill() }
         }
     }
 
-    func artworkGlow(cornerRadius: CGFloat, enabled: Bool, @ViewBuilder source: @escaping () -> some View) -> some View {
+    func artworkGlow(cornerRadius: CGFloat, enabled: Bool, settled: Bool = true, @ViewBuilder source: @escaping () -> some View) -> some View {
         background {
             if enabled {
                 GeometryReader { bounds in
@@ -26,6 +26,8 @@ extension View {
                         .drawingGroup()
                         .position(x: size.width / 2, y: size.height / 2)
                 }
+                .opacity(settled ? 1 : 0)
+                .animation(settled ? .easeIn(duration: 0.18) : nil, value: settled)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
