@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 import time
 from pathlib import Path
 
@@ -23,12 +24,14 @@ from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from .appearance import rounded_cover, set_symbol, symbol_pixmap
 from .managers import FileTrayManager, NotesManager, TasksManager, TimerManager
 from .mirror_tab import MirrorTabWidget
 from .nook_tab import NookTabWidget
@@ -46,16 +49,22 @@ from .visualizer import AudioVisualizerWidget
 
 
 class NotchWindow(QWidget):
-    """Frameless top-center pitch-black interactive notch panel."""
+    """Frameless top-center interactive notch panel."""
 
-    CLOSED_W = 246
-    CLOSED_H = 34
+    CLOSED_W = 266
+    CLOSED_H = 40
     EXPANDED_W = 760
-    EXPANDED_H = 238
+    EXPANDED_H = 246
 
     def __init__(self, store: SettingsStore, diagnostics=None) -> None:
         super().__init__(None)
         self._store = store
+        self._updater = diagnostics.updater if diagnostics else None
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        self._panel_path = Path(runtime) / "notchhub-panel-color" if runtime else None
+        self._panel_color = QColor("#131313")
+        self._sync_panel_color()
+        self._compact_header = self._screen_width() < 546
         self._expanded = False
         self._locked = False
         self._editing_text = False
@@ -94,7 +103,8 @@ class NotchWindow(QWidget):
 
         # Root layout
         self._root = QVBoxLayout(self)
-        self._root.setContentsMargins(16, 4, 16, 8)
+        self._root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self._root.setContentsMargins(22, 6, 22, 6)
         self._root.setSpacing(6)
 
         # 1) Closed pill bar
@@ -105,8 +115,8 @@ class NotchWindow(QWidget):
         self._expanded_box = QWidget()
         self._expanded_box.setVisible(False)
         exp_lay = QVBoxLayout(self._expanded_box)
-        exp_lay.setContentsMargins(0, 2, 0, 0)
-        exp_lay.setSpacing(6)
+        exp_lay.setContentsMargins(4, 5, 4, 5)
+        exp_lay.setSpacing(10)
 
         # Header row (Tabs + Lock + Settings + Collapse)
         hdr = QHBoxLayout()
@@ -115,6 +125,14 @@ class NotchWindow(QWidget):
         self._tab_buttons: list[QPushButton] = []
         for idx, name in enumerate(("Nook", "Tray", "Mirror")):
             b = QPushButton(name)
+            b.setFixedSize(60 if self._compact_header else 72, 30)
+            b.setCheckable(True)
+            b.setStyleSheet(
+                "QPushButton { background: transparent; color: #b6b6bf; border: none;"
+                "border-radius: 15px; font-size: 13px; font-weight: 600; }"
+                "QPushButton:hover { background: #303034; color: white; }"
+                "QPushButton:checked { background: #f7f7fa; color: #111114; }"
+            )
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _, i=idx: self.select_tab(i))
             self._tab_buttons.append(b)
@@ -132,15 +150,19 @@ class NotchWindow(QWidget):
         hdr.addWidget(self._dl_pill)
 
         # HUD pill (battery / volume)
-        self._hud_pill = QLabel()
-        self._hud_pill.setStyleSheet("color: #8e8e93; font-size: 10px;")
-        hdr.addWidget(self._hud_pill)
+        self._battery_icon, self._battery_text = QLabel(), QLabel()
+        self._volume_icon, self._volume_text = QLabel(), QLabel()
+        self._battery_icon.setPixmap(symbol_pixmap("battery"))
+        for label in (self._battery_icon, self._battery_text, self._volume_icon, self._volume_text):
+            label.setStyleSheet("color: #d3d3da; font-size: 12px;")
+            label.hide()
+            hdr.addWidget(label)
 
-        self._lock_btn = self._hdr_icon_btn("🔓", "Lock notch open")
+        self._lock_btn = self._hdr_icon_btn("unlocked", "Lock notch open")
         self._lock_btn.clicked.connect(self.toggle_lock)
-        settings_btn = self._hdr_icon_btn("⚙", "Settings")
+        settings_btn = self._hdr_icon_btn("settings", "Settings")
         settings_btn.clicked.connect(self.open_settings)
-        close_btn = self._hdr_icon_btn("▴", "Collapse")
+        close_btn = self._hdr_icon_btn("collapse", "Collapse")
         close_btn.clicked.connect(lambda: self.set_expanded(False, force=True))
 
         hdr.addWidget(self._lock_btn)
@@ -203,14 +225,14 @@ class NotchWindow(QWidget):
     # ------------------------------------------------------------------
     def _build_closed_bar(self) -> QWidget:
         bar = QWidget()
-        bar.setFixedHeight(26)
+        bar.setFixedHeight(28)
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(2, 0, 2, 0)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
 
         # Left wing (album art or tray badge)
         self._left_badge = QPushButton("●")
-        self._left_badge.setFixedSize(20, 20)
+        self._left_badge.setFixedSize(26, 26)
         self._left_badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self._left_badge.setToolTip("Click to toggle Play/Pause or open NotchHub")
         self._left_badge.setStyleSheet(
@@ -220,8 +242,9 @@ class NotchWindow(QWidget):
         self._left_badge.clicked.connect(self._on_left_wing_clicked)
 
         self._closed_title = QLabel("NotchHub")
+        self._closed_title.setTextFormat(Qt.TextFormat.PlainText)
         self._closed_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._closed_title.setStyleSheet("color: #d1d1d6; font-size: 11px; font-weight: 500;")
+        self._closed_title.setStyleSheet("color: #f4f4f6; font-size: 13px; font-weight: 600;")
 
         # Right wing (visualizer)
         self._viz = AudioVisualizerWidget()
@@ -233,26 +256,40 @@ class NotchWindow(QWidget):
 
     @staticmethod
     def _hdr_icon_btn(text: str, tooltip: str) -> QPushButton:
-        b = QPushButton(text)
-        b.setFixedSize(24, 24)
+        b = QPushButton()
+        b.setFixedSize(30, 30)
         b.setToolTip(tooltip)
+        set_symbol(b, text)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton { background: #18181c; color: #d1d1d6; border: none; border-radius: 7px; font-size: 12px; }"
+            "QPushButton { background: rgba(255,255,255,19); border: none; border-radius: 15px; }"
             "QPushButton:hover { background: #2c2c34; color: #ffffff; }"
         )
         return b
 
     # ------------------------------------------------------------------
-    # Painting (Concave-ear pure-black Notch shape)
+    # Painting (Concave-ear Notch shape)
     # ------------------------------------------------------------------
+    def _sync_panel_color(self) -> None:
+        if not self._panel_path:
+            return
+        try:
+            color = QColor("#" + self._panel_path.read_text(encoding="ascii").strip())
+        except (OSError, UnicodeError):
+            color = QColor()
+        if not color.isValid() or color.value() > 110:
+            color = QColor("#131313")
+        if color != self._panel_color:
+            self._panel_color = color
+            self.update()
+
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = float(self.width())
         h = float(self.height())
         ear = 10.0
-        radius = 18.0 if self._expanded else 15.0
+        radius = 28.0 if self._expanded else 16.0
 
         path = QPainterPath()
         # Top-left concave ear
@@ -271,16 +308,27 @@ class NotchWindow(QWidget):
 
         alpha = int(round(self._store.settings.glass_opacity * 255))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, alpha))
+        color = QColor(self._panel_color)
+        color.setAlpha(alpha)
+        p.setBrush(color)
         p.drawPath(path)
 
     # ------------------------------------------------------------------
     # Geometry & Expand / Collapse
     # ------------------------------------------------------------------
+    @staticmethod
+    def _screen_width() -> int:
+        screen = QApplication.primaryScreen()
+        return screen.geometry().width() if screen else 1920
+
     def _target_rect(self, expanded: bool) -> QRect:
         screen = QApplication.primaryScreen()
         geo = screen.geometry() if screen else QRect(0, 0, 1920, 1080)
         w = self.EXPANDED_W if expanded else self.CLOSED_W
+        if expanded:
+            if self._active_tab == 0 and self._dl_pill.isHidden():
+                w = min(w, max(530, self._nook_tab.content_width() + 52))
+            w = min(w, geo.width() - 16)
         h = self.EXPANDED_H if expanded else self.CLOSED_H
         if self._manual_x is not None:
             center_x = self._manual_x
@@ -292,10 +340,10 @@ class NotchWindow(QWidget):
 
     def _snap_geometry(self, expanded: bool, animate: bool = True) -> None:
         rect = self._target_rect(expanded)
+        self._anim.stop()
         if not animate:
             self.setGeometry(rect)
             return
-        self._anim.stop()
         self._anim.setStartValue(self.geometry())
         self._anim.setEndValue(rect)
         self._anim.start()
@@ -331,17 +379,9 @@ class NotchWindow(QWidget):
         self._active_tab = index
         self._stack.setCurrentIndex(index)
         for i, btn in enumerate(self._tab_buttons):
-            if i == index:
-                btn.setStyleSheet(
-                    "QPushButton { background: #ffffff; color: #000000; font-weight: 700; "
-                    "border: none; border-radius: 9px; padding: 3px 12px; font-size: 11px; }"
-                )
-            else:
-                btn.setStyleSheet(
-                    "QPushButton { background: #16161a; color: #a1a1aa; border: none; "
-                    "border-radius: 9px; padding: 3px 12px; font-size: 11px; }"
-                    "QPushButton:hover { background: #26262e; color: #ffffff; }"
-                )
+            btn.setChecked(i == index)
+        if self._expanded:
+            self._snap_geometry(True)
         if self._expanded and index == 2:
             self._mirror_tab.start_camera()
         else:
@@ -349,16 +389,24 @@ class NotchWindow(QWidget):
 
     def toggle_lock(self) -> None:
         self._locked = not self._locked
-        self._lock_btn.setText("🔒" if self._locked else "🔓")
         self._lock_btn.setToolTip("Unlock auto-collapse" if self._locked else "Lock notch open")
+        set_symbol(self._lock_btn, "locked" if self._locked else "unlocked")
 
     def open_settings(self) -> None:
         if self._settings_dialog is None:
-            self._settings_dialog = SettingsDialog(self._store, self)
+            self._settings_dialog = SettingsDialog(self._store, self, self._updater)
             self._settings_dialog.settings_changed.connect(self.apply_settings)
         self._settings_dialog.show()
         self._settings_dialog.raise_()
         self._settings_dialog.activateWindow()
+
+    def show_updates(self) -> None:
+        self.open_settings()
+        self._settings_dialog.show_updates()
+
+    def open_updates(self) -> None:
+        self.show_updates()
+        self._updater.check(manual=True)
 
     def _downloads_changed(self, path: str) -> None:
         self._dl_dirty = True
@@ -376,7 +424,8 @@ class NotchWindow(QWidget):
             self._dl_monitor = None
             self._dl_pill.hide()
         self._viz.set_config(s.visualizer_style, s.colored_visualizer)
-        self._nook_tab.apply_settings(s)
+        self._nook_tab.apply_settings(s, self._screen_width() - 68)
+        self._update_closed_summary()
         self._snap_geometry(expanded=self._expanded, animate=False)
         self.update()
 
@@ -475,10 +524,11 @@ class NotchWindow(QWidget):
         self._viz.set_playing(state.playing)
         self._update_closed_summary()
 
+        was_hidden = self._dl_pill.isHidden()
         if self._dl_monitor is not None:
             dl = self._dl_monitor.poll(rescan=self._dl_dirty)
             self._dl_dirty = False
-            if dl.active:
+            if dl.active and not self._compact_header:
                 short = dl.filename if len(dl.filename) <= 18 else dl.filename[:17] + "…"
                 self._dl_pill.setText(f"⬇ {short} · {dl.speed_mb_s:.1f} MB/s")
                 self._dl_pill.setVisible(True)
@@ -487,28 +537,40 @@ class NotchWindow(QWidget):
         else:
             self._dl_pill.setVisible(False)
 
+        if was_hidden != self._dl_pill.isHidden() and self._expanded and self._active_tab == 0:
+            self._snap_geometry(True)
+
     def _on_one_second_tick(self) -> None:
+        self._sync_panel_color()
         self._nook_tab.update_clock()
         if self._timer_mgr.running:
             self._timer_mgr.tick()
             self._nook_tab.update_timer_display()
 
+        if self._compact_header:
+            return
         hud = self._hud_monitor.poll()
-        parts: list[str] = []
-        if self._store.settings.show_battery_hud and hud.battery_percent is not None:
-            icon = "⚡" if hud.battery_charging else "🔋"
-            parts.append(f"{icon} {hud.battery_percent}%")
-        if hud.volume_percent is not None:
-            v_icon = "🔇" if hud.muted else "🔊"
-            parts.append(f"{v_icon} {hud.volume_percent}%")
-        self._hud_pill.setText("  ".join(parts))
+        battery = self._store.settings.show_battery_hud and hud.battery_percent is not None
+        self._battery_icon.setVisible(battery)
+        self._battery_text.setVisible(battery)
+        if battery:
+            charging = "⚡" if hud.battery_charging else ""
+            self._battery_text.setText(f"{charging}{hud.battery_percent}%")
+        volume = hud.volume_percent is not None
+        self._volume_icon.setVisible(volume)
+        self._volume_text.setVisible(volume)
+        if volume:
+            self._volume_icon.setPixmap(symbol_pixmap("muted" if hud.muted else "volume"))
+            self._volume_text.setText(f"{hud.volume_percent}%")
 
     def _update_closed_summary(self) -> None:
         if self._media_state.playing:
             title = self._media_state.title
             prefix = "● " if self._media_state.is_live else ""
-            short = title if len(title) <= 17 else title[:16] + "…"
-            self._closed_title.setText(f"{prefix}{short}")
+            available = self.CLOSED_W - 44 - self._left_badge.width() - self._viz.width() - 12
+            self._closed_title.setText(self._closed_title.fontMetrics().elidedText(
+                prefix + title, Qt.TextElideMode.ElideRight, available
+            ))
             self._load_small_art(self._media_state.art_url)
             self._left_badge.setToolTip(f"{self._media_state.title} — click to Pause")
         elif self._timer_mgr.running:
@@ -519,12 +581,13 @@ class NotchWindow(QWidget):
             self._closed_title.setText(f"Tray · {n} file{'s' if n != 1 else ''}")
             self._clear_small_art(str(n))
         else:
-            now = datetime.datetime.now().strftime("%H:%M")
-            self._closed_title.setText(now)
+            clock = self._store.settings.show_idle_clock
+            self._closed_title.setText(datetime.datetime.now().strftime("%H:%M") if clock else "NotchHub")
             self._clear_small_art("●")
 
     def _clear_small_art(self, text: str) -> None:
         self._small_art_url = ""
+        self._left_badge.setToolTip("Play / Pause" if self._media_state.active else "Open NotchHub")
         self._left_badge.setIcon(self._left_badge.icon().__class__())
         self._left_badge.setText(text)
 
@@ -567,12 +630,7 @@ class NotchWindow(QWidget):
     def _apply_small_art(self, pm: QPixmap) -> None:
         from PyQt6.QtGui import QIcon
 
-        scaled = pm.scaled(
-            20,
-            20,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        scaled = rounded_cover(pm, self._left_badge.width(), 6)
         self._left_badge.setText("")
         self._left_badge.setIcon(QIcon(scaled))
         self._left_badge.setIconSize(self._left_badge.size())

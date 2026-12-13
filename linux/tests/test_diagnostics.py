@@ -51,3 +51,26 @@ class DiagnosticsTests(unittest.TestCase):
     def test_only_newer_linux_packages(self):
         self.assertIsNone(newer_version([{"name":"notchhub_0.0.1_all.deb"}, {"name":"mac.dmg"}]))
         self.assertEqual(newer_version([{"name":"notchhub_9.0.0_all.deb"}]), "9.0.0")
+
+    def test_only_send_crash_count_when_both_switches_are_on(self):
+        from notchhub.diagnostics import Diagnostics
+        with tempfile.TemporaryDirectory() as tmp, patch("notchhub.diagnostics.urlopen") as send:
+            client = Diagnostics.__new__(Diagnostics)
+            client.store = SettingsStore(Path(tmp))
+            client.config = {"PostHogKey": "phc_test", "PostHogRegion": "eu"}
+            client.folder = Path(tmp) / "reports"
+            client.crumbs = ["tray_add"]
+            client.session_id = None
+            client.capture(RuntimeError, None)
+            send.assert_called_once()
+            event = json.loads(send.call_args.args[0].data)
+            self.assertEqual(event["event"], "crash_detected")
+            self.assertNotIn("RuntimeError", str(event))
+            self.assertNotIn("tray_add", str(event))
+            client.store.settings.analytics = False
+            client.capture(RuntimeError, None)
+            client.store.settings.analytics = True
+            client.store.settings.crashes = False
+            client.capture(RuntimeError, None)
+            send.assert_called_once()
+            self.assertEqual(len(list(client.folder.glob("*.json"))), 2)

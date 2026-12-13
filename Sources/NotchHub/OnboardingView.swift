@@ -34,7 +34,7 @@ struct OnboardingView: View {
             .padding(.top, 16)
             Text(language.t("Welcome to NotchHub", "Добро пожаловать в NotchHub"))
                 .font(.system(size: 25, weight: .bold, design: .rounded))
-                .padding(.top, 37)
+                .padding(.top, 23)
             Text(language.t("Choose which features to enable.", "Выберите, какие функции включить."))
                 .foregroundStyle(.secondary).padding(.top, 6)
             HStack(alignment: .top, spacing: 14) {
@@ -82,7 +82,9 @@ struct OnboardingView: View {
                    language.t("Open NotchHub", "Открыть NotchHub")) { onFinish() }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-            Text(language.t("You can change access later in Settings.", "Изменить доступ можно позже в настройках."))
+            Text(language.t("Updates, crash reports and analytics default to on. Change in Settings → General.",
+                            "Проверка обновлений, отчёты и статистика включены по умолчанию. Изменить их можно в «Настройки → Основные»."))
+                .multilineTextAlignment(.center)
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
                 .padding(.bottom, 22)
         }

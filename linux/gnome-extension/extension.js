@@ -6,6 +6,18 @@ export default class NotchHubAnchorExtension extends Extension {
     enable() {
         this._tracked = new Map();
         this._timeouts = new Set();
+        this._pending = new Map();
+
+        this._colorPath = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'notchhub-panel-color']);
+        this._styleId = Main.panel.connect('style-changed', () => this._syncColor());
+        this._syncColor();
+
+        const refresh = () => {
+            for (const win of this._tracked.keys())
+                this._scheduleAnchor(win);
+        };
+        this._fullscreenId = global.display.connect('in-fullscreen-changed', refresh);
+        this._focusId = global.display.connect('notify::focus-window', refresh);
 
         this._createdId = global.display.connect('window-created', (_display, win) => {
             this._maybeTrack(win);
@@ -19,7 +31,27 @@ export default class NotchHubAnchorExtension extends Extension {
         }
     }
 
+    _syncColor() {
+        try {
+            const color = Main.panel.get_theme_node().get_background_color();
+            // The notch uses white foregrounds. Keep the dark fallback on light or clear panels.
+            if (!color.alpha || Math.max(color.red, color.green, color.blue) > 110) {
+                GLib.unlink(this._colorPath);
+                return;
+            }
+            const rgb = [color.red, color.green, color.blue]
+                .map(c => c.toString(16).padStart(2, '0')).join('');
+            GLib.file_set_contents(this._colorPath, rgb);
+        } catch (_e) {
+            // The panel may not have a theme node yet during shell startup.
+        }
+    }
+
     disable() {
+        global.display.disconnect(this._fullscreenId);
+        global.display.disconnect(this._focusId);
+        Main.panel.disconnect(this._styleId);
+        GLib.unlink(this._colorPath);
         if (this._createdId) {
             global.display.disconnect(this._createdId);
             this._createdId = null;
@@ -29,6 +61,8 @@ export default class NotchHubAnchorExtension extends Extension {
         }
         this._timeouts.clear();
 
+        for (const win of this._pending.keys())
+            this._stopWaiting(win);
         for (const [win, sigIds] of this._tracked.entries()) {
             for (const sid of sigIds) {
                 try {
@@ -44,33 +78,32 @@ export default class NotchHubAnchorExtension extends Extension {
     _isNotchHub(win) {
         if (!win) return false;
         const title = (win.get_title() || '').toLowerCase();
-        const wmClass = (win.get_wm_class() || '').toLowerCase();
-        const wmInst = (win.get_wm_class_instance() || '').toLowerCase();
-        return (
-            title === 'notchhub' ||
-            wmClass.includes('notchhub') ||
-            wmInst.includes('notchhub')
-        );
+        return title === 'notchhub';
     }
 
     _maybeTrack(win) {
         if (!win || this._tracked.has(win)) return;
 
-        // Sometimes title/wm_class is populated a tick after window-created on Wayland
-        if (!this._isNotchHub(win)) {
-            const titleId = win.connect('notify::title', () => {
-                if (this._isNotchHub(win)) {
-                    try { win.disconnect(titleId); } catch (_e) {}
-                    this._attach(win);
-                }
-            });
-            const unmanId = win.connect('unmanaged', () => {
-                try { win.disconnect(titleId); } catch (_e) {}
-                try { win.disconnect(unmanId); } catch (_e) {}
-            });
-            return;
+        // A Wayland window can acquire its title after window-created.
+        if (this._isNotchHub(win)) {
+            this._attach(win);
+        } else if (!this._pending.has(win)) {
+            this._pending.set(win, [
+                win.connect('notify::title', () => {
+                    if (this._isNotchHub(win)) {
+                        this._stopWaiting(win);
+                        this._attach(win);
+                    }
+                }),
+                win.connect('unmanaged', () => this._stopWaiting(win)),
+            ]);
         }
-        this._attach(win);
+    }
+
+    _stopWaiting(win) {
+        for (const id of this._pending.get(win) || [])
+            win.disconnect(id);
+        this._pending.delete(win);
     }
 
     _attach(win) {
@@ -102,11 +135,20 @@ export default class NotchHubAnchorExtension extends Extension {
     }
 
     _anchor(win) {
-        if (!win) return;
+        if (!this._tracked.has(win)) return;
         const mon = Main.layoutManager.primaryMonitor;
         if (!mon) return;
 
         try {
+            const focus = global.display.focus_window;
+            const covered = focus && focus !== win && focus.get_monitor() === mon.index &&
+                focus.is_fullscreen();
+            if (covered || global.display.get_monitor_in_fullscreen(mon.index)) {
+                if (win.is_above())
+                    win.unmake_above();
+                win.lower();
+                return;
+            }
             if (!win.is_above()) {
                 win.make_above();
             }

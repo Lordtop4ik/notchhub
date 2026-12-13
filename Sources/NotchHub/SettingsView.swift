@@ -254,9 +254,6 @@ struct SettingsView: View {
 
                     Button(lang.t("Reset All", "Сбросить"), role: .destructive) {
                         settings.resetAllSettings()
-                        if Bundle.main.bundleURL.pathExtension == "app" {
-                            AppUpdates.shared.updater.automaticallyChecksForUpdates = true
-                        }
                     }
                     .controlSize(.small)
                 }

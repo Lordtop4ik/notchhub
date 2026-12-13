@@ -16,7 +16,6 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from . import __app_name__, __version__
 from .notch_window import NotchWindow
 from .diagnostics import Diagnostics
-from .settings_dialog import review_privacy
 from .settings_store import SettingsStore
 
 
@@ -68,12 +67,11 @@ def main() -> int:
 
     store = SettingsStore()
     first = not store.settings.reviewed
-    if first:
-        review_privacy(store)
     tray = QSystemTrayIcon(_make_tray_icon(), app)
     diagnostics = Diagnostics(store, tray)
     diagnostics.install()
     if first:
+        store.settings.reviewed = True
         diagnostics.event("onboarding_completed")
     if store.settings.last_version and store.settings.last_version != __version__:
         diagnostics.event("updated")
@@ -106,20 +104,28 @@ def main() -> int:
     lock_act.triggered.connect(window.toggle_lock)
     settings_act = QAction("Settings…", menu)
     settings_act.triggered.connect(window.open_settings)
+    updates_act = QAction("Check for Updates…", menu)
+    updates_act.triggered.connect(window.open_updates)
     quit_act = QAction("Quit NotchHub", menu)
     quit_act.triggered.connect(app.quit)
+    diagnostics.updater.changed.connect(lambda: quit_act.setEnabled(not diagnostics.updater.installing))
     menu.addAction(lock_act)
     menu.addAction(settings_act)
+    menu.addAction(updates_act)
     menu.addSeparator()
     menu.addAction(quit_act)
 
     tray.setContextMenu(menu)
+    tray.messageClicked.connect(lambda: window.show_updates() if diagnostics.updater.version else window.open_settings())
     tray.activated.connect(
         lambda reason: window.toggle_expanded()
         if reason == QSystemTrayIcon.ActivationReason.Trigger
         else None
     )
     tray.show()
+    if first:
+        tray.showMessage("NotchHub", "Daily update checks, crash reports and analytics are on by default. "
+                         "Change these options in Settings → General.")
 
     return app.exec()
 

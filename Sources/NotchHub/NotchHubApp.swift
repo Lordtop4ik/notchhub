@@ -36,7 +36,7 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if Bundle.main.bundleURL.pathExtension == "app" { Diagnostics.shared.start(settings.language) }
+        if Bundle.main.bundleURL.pathExtension == "app" { Diagnostics.shared.start() }
         systemHUD.volumeStepProvider = { [weak settings] in settings?.volumeStep ?? .standard }
         systemHUD.brightnessStepProvider = { [weak settings] in settings?.brightnessStep ?? .standard }
         systemHUD.brightnessTriggerProvider = { [weak settings] in

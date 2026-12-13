@@ -36,53 +36,51 @@ class _TrayTile(QFrame):
         self.item = item
         self._press_pos: QPoint | None = None
         self._did_drag = False
-        self.setFixedSize(96, 88)
+        self.setFixedSize(114, 100)
         self.setObjectName("trayTile")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.set_selected(selected)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(4)
+        lay.setSpacing(5)
 
         thumb = QLabel()
         thumb.setFixedSize(42, 42)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         thumb.setStyleSheet("background: transparent; border: none;")
 
-        if item.is_image:
-            pm = QPixmap(item.path)
-            if not pm.isNull():
-                thumb.setPixmap(
-                    pm.scaled(
-                        42,
-                        42,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
-            else:
-                thumb.setText("🖼")
-                thumb.setStyleSheet("font-size: 26px; color: #f2f2f7; border: none;")
+        pm = QPixmap(item.path) if item.is_image else QPixmap()
+        if not pm.isNull():
+            thumb.setPixmap(pm.scaled(42, 42, Qt.AspectRatioMode.KeepAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation))
         else:
-            p = Path(item.path)
-            icon = "📁" if p.is_dir() else "📄"
-            thumb.setText(icon)
-            thumb.setStyleSheet("font-size: 26px; color: #f2f2f7; border: none;")
+            path = Path(item.path)
+            ext = "DIR" if path.is_dir() else path.suffix[1:].upper() or "FILE"
+            accent = {
+                "PDF": "#ff9d98", "DIR": "#87caff", "MP3": "#d3abff",
+                "WAV": "#d3abff", "ZIP": "#ffca80", "MP4": "#ffa6cb",
+            }.get(ext, "#89e3cf")
+            thumb.setTextFormat(Qt.TextFormat.PlainText)
+            thumb.setText(ext[:4])
+            thumb.setStyleSheet(
+                f"background: {accent}; color: #141418; font-size: 11px;"
+                "font-weight: 700; border: none; border-radius: 11px;"
+            )
 
         name = QLabel()
         name.setTextFormat(Qt.TextFormat.PlainText)
         name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         name.setToolTip(f"{item.name}\n{item.human_size}")
-        name.setStyleSheet("color: #f2f2f7; font-size: 10px; border: none; background: transparent;")
+        name.setStyleSheet("color: #f2f2f7; font-size: 12px; border: none; background: transparent;")
 
         name.ensurePolished()
-        name.setText(name.fontMetrics().elidedText(item.name, Qt.TextElideMode.ElideMiddle, 80))
+        name.setText(name.fontMetrics().elidedText(item.name, Qt.TextElideMode.ElideMiddle, 98))
         self.setToolTip(name.toolTip())
 
         size_lbl = QLabel(item.human_size)
         size_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        size_lbl.setStyleSheet("color: #8e8e93; font-size: 9px; border: none; background: transparent;")
+        size_lbl.setStyleSheet("color: #b6b6bd; font-size: 11px; border: none; background: transparent;")
 
         for lbl in (thumb, name, size_lbl):
             lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -94,12 +92,12 @@ class _TrayTile(QFrame):
     def set_selected(self, selected: bool) -> None:
         if selected:
             self.setStyleSheet(
-                "QFrame#trayTile { background: rgba(0, 214, 188, 46); border: 1px solid #00bfa9; border-radius: 13px; }"
+                "QFrame#trayTile { background: rgba(0, 214, 188, 46); border: 1px solid #00bfa9; border-radius: 15px; }"
             )
         else:
             self.setStyleSheet(
-                "QFrame#trayTile { background: #121216; border: 1px solid #222228; border-radius: 10px; }"
-                "QFrame#trayTile:hover { background: #1c1c22; }"
+                "QFrame#trayTile { background: #2a2a2d; border: 1px solid #38383c; border-radius: 15px; }"
+                "QFrame#trayTile:hover { background: #39393f; }"
             )
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -159,14 +157,14 @@ class TrayTabWidget(QWidget):
         self.setAcceptDrops(True)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(6, 4, 6, 4)
+        root.setContentsMargins(0, 4, 0, 4)
         root.setSpacing(6)
 
         # Action bar
         bar = QHBoxLayout()
         bar.setSpacing(6)
         self._count_lbl = QLabel("Drop files here or drag them out")
-        self._count_lbl.setStyleSheet("color: #8e8e93; font-size: 11px;")
+        self._count_lbl.setStyleSheet("color: #dadade; font-size: 13px; font-weight: 600;")
         bar.addWidget(self._count_lbl)
         bar.addStretch(1)
 
@@ -180,6 +178,10 @@ class TrayTabWidget(QWidget):
         rm_btn.clicked.connect(self._remove_selected)
         clear_btn = self._small_btn("Clear")
         clear_btn.clicked.connect(self._clear_all)
+        self._add_btn = add_btn
+        self._selection_actions = (open_btn, rm_btn)
+        self._file_actions = (copy_btn, clear_btn)
+        add_btn.setObjectName("addFiles")
         for b in (add_btn, copy_btn, open_btn, rm_btn, clear_btn):
             bar.addWidget(b)
         root.addLayout(bar)
@@ -189,7 +191,7 @@ class TrayTabWidget(QWidget):
         self._drop_frame.setObjectName("dropFrame")
         self._drop_frame.setFixedHeight(130)
         self._drop_frame.setStyleSheet(
-            "QFrame#dropFrame { background: #09090b; border: 1.5px dashed #2e2e36; border-radius: 14px; }"
+            "QFrame#dropFrame { background: rgba(255,255,255,10); border: 1px dashed #525257; border-radius: 19px; }"
         )
         drop_lay = QVBoxLayout(self._drop_frame)
         drop_lay.setContentsMargins(8, 6, 8, 6)
@@ -229,14 +231,23 @@ class TrayTabWidget(QWidget):
         QShortcut(QKeySequence("Ctrl+V"), self, activated=self._paste)
         self.refresh()
 
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        compact = event.size().width() < 520
+        self._count_lbl.setVisible(not compact)
+        self._add_btn.setText("+ Add" if compact else "+ Add Files")
+        super().resizeEvent(event)
+
     @staticmethod
     def _small_btn(label: str) -> QPushButton:
         b = QPushButton(label)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton { background: #18181c; color: #e5e5ea; border: none; border-radius: 6px; "
-            "padding: 3px 8px; font-size: 10px; }"
-            "QPushButton:hover { background: #2c2c34; }"
+            "QPushButton { background: #2c2c30; color: #f2f2f7; border: none; border-radius: 13px; "
+            "padding: 6px 8px; font-size: 12px; font-weight: 500; }"
+            "QPushButton:hover { background: #434349; }"
+            "QPushButton#addFiles { background: #83e3cf; color: #112721; font-weight: 600; }"
+            "QPushButton#addFiles:hover { background: #a4f5e4; }"
+            "QPushButton:disabled { background: #212124; color: #898990; }"
         )
         return b
 
@@ -291,9 +302,9 @@ class TrayTabWidget(QWidget):
             self._focus = self._anchor = next(iter(self._selected), None)
 
         if not self._manager.items:
-            placeholder = QLabel("Drag & drop files onto the notch to store them temporarily")
+            placeholder = QLabel("Drop files here or paste with Ctrl+V")
             placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            placeholder.setStyleSheet("color: #66666e; font-size: 12px; border: none;")
+            placeholder.setStyleSheet("color: #b7b7bf; font-size: 14px; border: none;")
             self._tiles_lay.addWidget(placeholder, 1)
             self._count_lbl.setText("Tray is empty")
         else:
@@ -305,7 +316,7 @@ class TrayTabWidget(QWidget):
                 tile.drag_requested.connect(self._start_drag)
                 self._tiles_lay.addWidget(tile)
             self._tiles_lay.addStretch(1)
-            self._update_selection()
+        self._update_selection()
         self.files_changed.emit(len(self._manager.items))
 
     def _update_selection(self):
@@ -313,6 +324,10 @@ class TrayTabWidget(QWidget):
             tile.set_selected(key in self._selected)
         n = len(self._tiles)
         count = len(self._selected)
+        for button in self._selection_actions:
+            button.setEnabled(bool(count))
+        for button in self._file_actions:
+            button.setEnabled(bool(n))
         if n:
             self._count_lbl.setText(f"{n} file{'s' if n != 1 else ''}" + (f" · {count} selected" if count else ""))
         if self._focus in self._tiles:

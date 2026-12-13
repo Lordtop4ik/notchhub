@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum AppEvent: String, CaseIterable {
-    case launch, updated, onboarding_completed, update_check, settings_opened
+    case launch, updated, onboarding_completed, update_check, settings_opened, crash_detected
     case tray_add, vinyl_enabled
     case media, mirror, calendar, notes, timer, tasks, clipboard, shortcuts, downloads
 }
@@ -27,34 +27,11 @@ final class Diagnostics {
         defaults.object(forKey: key) as? Bool ?? true
     }
 
-    func start(_ lang: AppLanguage) {
-        if !defaults.bool(forKey: "nh.reviewedPrivacy") {
-            let alert = NSAlert()
-            alert.messageText = lang.t("Updates and privacy", "Обновления и конфиденциальность")
-            alert.informativeText = Self.notice(lang)
-            let checks = [
-                (lang.t("Daily GitHub update check", "Ежедневная проверка GitHub"), "SUEnableAutomaticChecks"),
-                (lang.t("Crash reports", "Отчёты о сбоях"), "nh.crashes"),
-                (lang.t("Usage analytics", "Статистика использования"), "nh.analytics")
-            ].map { title, key in
-                let box = NSButton(checkboxWithTitle: title, target: nil, action: nil)
-                box.state = enabled(key) ? .on : .off
-                return box
-            }
-            let stack = NSStackView(views: checks)
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.frame.size = NSSize(width: 300, height: 80)
-            alert.accessoryView = stack
-            alert.addButton(withTitle: lang.t("Save choices", "Сохранить выбор"))
-            alert.addButton(withTitle: lang.t("Disable all", "Отключить всё"))
-            NSApp.activate(ignoringOtherApps: true)
-            let accept = alert.runModal() == .alertFirstButtonReturn
-            defaults.set(accept && checks[0].state == .on, forKey: "SUEnableAutomaticChecks")
-            set(accept && checks[1].state == .on, crash: true)
-            set(accept && checks[2].state == .on, crash: false)
-            defaults.set(true, forKey: "nh.reviewedPrivacy")
-        }
+    func start() {
+        guard !started else { return }
+        defaults.register(defaults: [
+            "nh.crashes": true, "nh.analytics": true, "SUEnableAutomaticChecks": true
+        ])
         defaults.removeObject(forKey: "nh.installID")
         started = true
         if enabled("nh.crashes") {
@@ -68,8 +45,8 @@ final class Diagnostics {
     }
 
     static func notice(_ lang: AppLanguage) -> String {
-        lang.t("Crash reports save a local stack, OS, CPU, build and recent feature events. When connected, Sentry receives these reports and PostHog receives launches, setup, updates and feature events with a random ID per launch. No file paths or content. Change anytime in General.",
-               "Отчёты сохраняют локально стек, ОС, процессор, сборку и недавние события функций. При подключении Sentry получает эти отчёты, а PostHog — запуски, настройку, обновления и события функций со случайным ID на один запуск. Без путей и содержимого файлов. Выбор можно изменить в «Основных».")
+        lang.t("Crash reports stay on this Mac unless Sentry is configured. PostHog counts launches, updates and feature use with a random ID per launch. With both options enabled it also counts crashes. No file paths or content are sent.",
+               "Отчёты остаются на Mac, пока не подключён Sentry. PostHog учитывает запуски, обновления и использование функций со случайным ID на один запуск. Если включены обе опции, учитываются и сбои. Пути и содержимое файлов не отправляются.")
     }
 
     private func beginSession() {
@@ -95,7 +72,7 @@ final class Diagnostics {
 
     func record(_ event: AppEvent) {
         guard started else { return }
-        if enabled("nh.crashes") {
+        if enabled("nh.crashes") && event != .crash_detected {
             var crumbs = defaults.stringArray(forKey: "nh.crumbs") ?? []
             crumbs.append(event.rawValue)
             defaults.set(Array(crumbs.suffix(16)), forKey: "nh.crumbs")
@@ -106,6 +83,7 @@ final class Diagnostics {
     }
 
     func analyticsPayload(_ event: AppEvent) -> Data? {
+        guard event != .crash_detected || enabled("nh.crashes") else { return nil }
         guard enabled("nh.analytics"), let key = config["PostHogKey"] as? String,
               key.hasPrefix("phc_") else { return nil }
         let properties: [String: Any] = ["distinct_id": sessionID, "$process_person_profile": false,
@@ -146,6 +124,7 @@ final class Diagnostics {
             let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
             try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try? data.write(to: folder.appending(path: id + ".json"), options: .atomic)
+            record(.crash_detected)
             if let dsn = config["SentryDSN"] as? String, let url = URL(string: dsn),
                let host = url.host, let key = url.user {
                 let header = "{\"event_id\":\"\(id)\",\"dsn\":\"\(dsn)\"}\n{\"type\":\"event\"}\n"

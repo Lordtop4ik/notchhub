@@ -56,6 +56,8 @@ class MediaState:
     length_us: int = 0
     position_us: int = 0
     is_live: bool = False
+    track_id: str = ""
+    can_seek: bool = True
 
     @property
     def progress(self) -> float:
@@ -108,6 +110,13 @@ def _parse_gdbus_metadata(text: str) -> dict[str, Any]:
                 out[key] = ast.literal_eval(match.group(1))
             except (ValueError, SyntaxError):
                 continue
+
+    track = re.search(r"'mpris:trackid':\s*<(?:objectpath\s+)?'([^']+)'>", text)
+    if track:
+        out["mpris:trackid"] = track.group(1)
+    seek = re.search(r"'CanSeek':\s*<(true|false)>", text)
+    if seek:
+        out["CanSeek"] = seek.group(1) == "true"
 
     m_len = re.search(r"'mpris:length':\s*<(?:int64|uint64|int32|double)?\s*(-?\d+(?:\.\d+)?)>", text)
     if m_len:
@@ -270,7 +279,7 @@ class MprisController:
                 except Exception:
                     pass
 
-            return self._build_state(bus_name, identity, status, meta, pos)
+            return self._build_state(bus_name, identity, status, meta, pos, bool(all_props.get("CanSeek", True)))
         except Exception as exc:
             self._log(f"dbus read failed for {bus_name}: {exc}")
             return None
@@ -304,6 +313,7 @@ class MprisController:
                 status,
                 parsed,
                 _safe_int(parsed.get("Position"), 0),
+                parsed.get("CanSeek", True),
             )
         except Exception as exc:
             self._log(f"gdbus read failed for {bus_name}: {exc}")
@@ -316,6 +326,7 @@ class MprisController:
         status: str,
         meta: Any,
         pos: int,
+        can_seek: bool = True,
     ) -> MediaState:
         is_playing = status.lower() == "playing"
         title = str(meta.get("xesam:title", "") or "").strip() if hasattr(meta, "get") else ""
@@ -328,6 +339,9 @@ class MprisController:
         is_live = is_playing and (raw_len <= 0 or raw_len > MAX_REASONABLE_LENGTH_US)
         length_us = 0 if is_live else max(0, raw_len)
 
+        track_id = str(meta.get("mpris:trackid") or "") if hasattr(meta, "get") else ""
+        if not re.fullmatch(r"/(?:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*)?", track_id):
+            track_id = ""
         player_name = friendly_player_name(bus_name, identity)
         return MediaState(
             active=status.lower() != "stopped" and bool(title or is_playing or status.lower() == "paused"),
@@ -341,6 +355,8 @@ class MprisController:
             length_us=length_us,
             position_us=max(0, pos),
             is_live=is_live,
+            track_id=track_id,
+            can_seek=can_seek,
         )
 
     def _call_player(self, method: str, *args: Any) -> None:
@@ -351,10 +367,20 @@ class MprisController:
             try:
                 obj = self._bus.get_object(bus_name, "/org/mpris/MediaPlayer2")
                 iface = self._dbus_mod.Interface(obj, "org.mpris.MediaPlayer2.Player")
-                getattr(iface, method)(*args)
+                if method == "SetPosition":
+                    iface.SetPosition(self._dbus_mod.ObjectPath(args[0]), self._dbus_mod.Int64(args[1]))
+                elif method == "Seek":
+                    iface.Seek(self._dbus_mod.Int64(args[0]))
+                else:
+                    getattr(iface, method)(*args)
                 return
             except Exception as exc:
                 self._log(f"dbus call {method} failed: {exc}")
+                if method == "SetPosition" and getattr(exc, "get_dbus_name", lambda: "")() in (
+                    "org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.NotSupported"
+                ):
+                    self._call_player("Seek", args[1] - self._last_state.position_us)
+                    return
 
         if self._has_gdbus:
             try:
@@ -383,11 +409,14 @@ class MprisController:
         self._call_player("Previous")
 
     def seek_fraction(self, fraction: float) -> None:
-        if self._last_state.length_us <= 0:
+        state = self._last_state
+        if not state.active or not state.can_seek or state.is_live or state.length_us <= 0:
             return
-        target_us = int(max(0.0, min(1.0, fraction)) * self._last_state.length_us)
-        delta_us = target_us - self._last_state.position_us
-        self._call_player("Seek", delta_us)
+        target_us = min(state.length_us - 1, int(max(0.0, min(1.0, fraction)) * state.length_us))
+        if state.track_id and state.track_id != "/org/mpris/MediaPlayer2/TrackList/NoTrack":
+            self._call_player("SetPosition", state.track_id, target_us)
+        else:
+            self._call_player("Seek", target_us - state.position_us)
 
 
 # ---------------------------------------------------------------------------

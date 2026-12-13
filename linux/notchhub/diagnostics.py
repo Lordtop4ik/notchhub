@@ -16,10 +16,9 @@ from .settings_store import xdg_data_dir
 FEATURES = ("widget_music", "widget_calendar", "widget_notes", "widget_timer",
             "widget_tasks", "widget_clipboard", "widget_actions", "show_downloads_banner")
 EVENTS = (*FEATURES, "tray_add", "launch", "onboarding_completed", "updated")
-NOTICE = ("Reports store a local Python stack, OS, CPU, build and recent feature events. "
-          "When connected, Sentry receives these reports and PostHog receives launches, "
-          "setup, updates and feature events with a random ID per launch. "
-          "No file paths or content. Change anytime in General.")
+NOTICE = ("Crash reports stay on this device unless Sentry is configured. PostHog counts launches, "
+          "updates and feature use with a random ID per launch. With both options enabled it also "
+          "counts crashes. No file paths or content are sent.")
 
 
 def report(error, tb, crumbs):
@@ -59,6 +58,7 @@ class Diagnostics:
     def __init__(self, store, tray):
         from PyQt6.QtNetwork import QNetworkAccessManager
         from PyQt6.QtCore import QTimer
+        from .updater import Updater
         self.store = store
         self.tray = tray
         self.network = QNetworkAccessManager(tray)
@@ -69,12 +69,13 @@ class Diagnostics:
         self.crumbs = deque(maxlen=16)
         self.previous = store.settings.to_dict()
         self.folder = xdg_data_dir() / "reports"
+        self.updater = Updater(store, tray, self.network)
         self.timer = QTimer(tray)
-        self.timer.timeout.connect(self.check)
+        self.timer.timeout.connect(self.updater.check)
         self.timer.start(3600000)
         store.on_saved = self.changed
         self.changed()
-        self.check()
+        self.updater.check()
         self.event("launch")
 
     def changed(self):
@@ -92,36 +93,9 @@ class Diagnostics:
             if not old[key] and self.previous[key]:
                 self.event(key)
         if not old["updates"] and s.updates:
-            self.check()
-        if not s.updates and getattr(self, "checking", None):
-            self.checking.abort()
-
-    def check(self):
-        from PyQt6.QtCore import QUrl
-        from PyQt6.QtNetwork import QNetworkRequest
-        s = self.store.settings
-        if not s.updates or time.time() - s.last_check < 86400:
-            return
-        s.last_check = time.time()
-        self.store.save()
-        url = "https://api.github.com/repos/Lordtop4ik/notchhub/releases?per_page=50"
-        req = QNetworkRequest(QUrl(url))
-        req.setTransferTimeout(10000)
-        reply = self.network.get(req)
-        self.checking = reply
-
-        def done():
-            self.checking = None
-            try:
-                if self.store.settings.updates:
-                    version = linux_release_version(json.loads(bytes(reply.readAll())))
-                    if version:
-                        self.tray.showMessage("NotchHub", f"Version {version} is available on GitHub Releases.")
-            except (ValueError, KeyError, TypeError, AttributeError):
-                pass
-            finally:
-                reply.deleteLater()
-        reply.finished.connect(done)
+            self.updater.check()
+        if not s.updates and self.updater.automatic_reply is not None:
+            self.updater.automatic_reply.abort()
 
     def event(self, name):
         from PyQt6.QtCore import QUrl
@@ -131,22 +105,34 @@ class Diagnostics:
             return
         if s.crashes:
             self.crumbs.append(name)
-        if not s.analytics or not self.config.get("PostHogKey"):
+        event = self._analytics_event(name)
+        if not event:
             return
+        url, data = event
+        req = QNetworkRequest(QUrl(url))
+        req.setRawHeader(b"Content-Type", b"application/json")
+        req.setTransferTimeout(10000)
+        reply = self.network.post(req, data)
+        self.pending.add(reply)
+        reply.finished.connect(lambda: self.pending.discard(reply))
+        reply.finished.connect(reply.deleteLater)
+
+    def _analytics_event(self, name):
+        if not self.store.settings.analytics or not self.config.get("PostHogKey"):
+            return None
+        if name == "crash_detected":
+            if not self.store.settings.crashes:
+                return None
+        elif name not in EVENTS:
+            return None
         if not self.session_id:
             self.session_id = uuid.uuid4().hex
         region = self.config["PostHogRegion"]
-        req = QNetworkRequest(QUrl(f"https://{region}.i.posthog.com/i/v0/e/"))
-        req.setRawHeader(b"Content-Type", b"application/json")
-        req.setTransferTimeout(10000)
         payload = {"api_key": self.config["PostHogKey"], "event": name,
                    "properties": {"distinct_id": self.session_id, "$process_person_profile": False,
                                   "$geoip_disable": True, "$ip": "0.0.0.0", "version": __version__,
                                   "build": __version__, "platform": "Linux"}}
-        reply = self.network.post(req, json.dumps(payload).encode())
-        self.pending.add(reply)
-        reply.finished.connect(lambda: self.pending.discard(reply))
-        reply.finished.connect(reply.deleteLater)
+        return f"https://{region}.i.posthog.com/i/v0/e/", json.dumps(payload).encode()
 
     def capture(self, error, tb):
         if not self.store.settings.crashes or issubclass(error, (KeyboardInterrupt, SystemExit)):
@@ -156,6 +142,15 @@ class Diagnostics:
             data = json.dumps(report(error, tb, tuple(self.crumbs))).encode()
             self.folder.mkdir(mode=0o700, exist_ok=True)
             (self.folder / f"{event_id}.json").write_bytes(data)
+            # A failing worker cannot rely on the Qt event loop for delivery.
+            event = self._analytics_event("crash_detected")
+            if event:
+                url, payload = event
+                try:
+                    with urlopen(Request(url, payload, {"Content-Type": "application/json"}), timeout=3):
+                        pass
+                except OSError:
+                    pass
             dsn = self.config.get("SentryDSN")
             if dsn and self.store.settings.crashes:
                 key, location = dsn.removeprefix("https://").split("@")

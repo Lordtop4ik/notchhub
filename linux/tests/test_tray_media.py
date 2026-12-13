@@ -89,3 +89,132 @@ class TrayMediaTests(unittest.TestCase):
             self.assertEqual(len(tray._selected), 2)
             tray.close()
             app.processEvents()
+
+    def test_notch_theme_and_widget_layout(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ModuleNotFoundError:
+            self.skipTest("PyQt6 unavailable")
+        from notchhub.notch_window import NotchWindow
+        from notchhub.settings_store import SettingsStore
+        from notchhub.system_linux import MediaState
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, XDG_DATA_HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_RUNTIME_DIR=tmp
+        ):
+            panel = Path(tmp) / "notchhub-panel-color"
+            panel.write_text("192334")
+            store = SettingsStore()
+            window = NotchWindow(store)
+            window._media_timer.stop()
+            window._clock_timer.stop()
+            window.show()
+            try:
+                self.assertEqual(window.grab().toImage().pixelColor(45, 2).name(), "#192334")
+                panel.unlink()
+                window._sync_panel_color()
+                self.assertEqual(window.grab().toImage().pixelColor(45, 2).name(), "#131313")
+                window.set_expanded(True)
+                window._snap_geometry(True, animate=False)
+                app.processEvents()
+                width = window.width()
+                store.settings.widget_tasks = True
+                store.settings.widget_calendar = True
+                window.apply_settings()
+                nook = window._nook_tab
+                nook.update_media(MediaState(active=True, title="Ш" * 100, length_us=125000000,
+                                             position_us=65000000))
+                app.processEvents()
+                limit = app.primaryScreen().geometry().width() - 16
+                if width < limit:
+                    self.assertGreater(window.width(), width)
+                self.assertLessEqual(window.width(), limit)
+                overflow = nook.content_width() > nook._scroll.viewport().width()
+                self.assertEqual(nook._scroll.horizontalScrollBar().maximum() > 0, overflow)
+                for left, right in zip(window._tab_buttons, window._tab_buttons[1:]):
+                    self.assertFalse(left.geometry().intersects(right.geometry()))
+                self.assertIn("…", nook._track_title.text())
+                self.assertEqual(nook._elapsed.text(), "1:05")
+                nook.update_media(MediaState(active=True, is_live=True))
+                self.assertFalse(nook._scrubber.isEnabled())
+                self.assertEqual(nook._elapsed.text(), "")
+            finally:
+                window.close()
+                app.processEvents()
+
+    def test_seek_mpris_track_and_relative_fallback(self):
+        controller = MprisController()
+        controller._bus = None
+        controller._has_gdbus = True
+        sample = """({'PlaybackStatus': <'Playing'>, 'CanSeek': <true>, 'Metadata': <{
+            'mpris:trackid': <objectpath '/track/42'>, 'mpris:length': <int64 200000000>}>,
+            'Position': <int64 50000000>},)"""
+        with patch("subprocess.check_output", return_value=sample):
+            state = controller._read_player_gdbus("org.mpris.MediaPlayer2.zen")
+        controller._last_state = state
+        with patch("subprocess.Popen") as send:
+            controller.seek_fraction(0.75)
+            self.assertEqual(send.call_args.args[0][-4:], [
+                "org.mpris.MediaPlayer2.Player.SetPosition", "--", "/track/42", "150000000"
+            ])
+            state.track_id = ""
+            controller.seek_fraction(0.1)
+            self.assertEqual(send.call_args.args[0][-3:], [
+                "org.mpris.MediaPlayer2.Player.Seek", "--", "-30000000"
+            ])
+            state.can_seek = False
+            controller.seek_fraction(0.5)
+            self.assertEqual(send.call_count, 2)
+
+    def test_seek_click_drag_keyboard_and_track_change(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ModuleNotFoundError:
+            self.skipTest("PyQt6 unavailable")
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from notchhub.notch_window import NotchWindow
+        from notchhub.settings_store import SettingsStore
+        from notchhub.system_linux import MediaState
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, XDG_DATA_HOME=tmp, XDG_CONFIG_HOME=tmp
+        ):
+            window = NotchWindow(SettingsStore())
+            window._media_timer.stop()
+            window._clock_timer.stop()
+            window.show()
+            try:
+                window.set_expanded(True)
+                window._snap_geometry(True, animate=False)
+                app.processEvents()
+                nook = window._nook_tab
+                slider = nook._scrubber
+                state = MediaState(active=True, title="Track", length_us=200000000)
+                nook.update_media(state)
+                mid = QPoint(slider.width() // 2, 10)
+                end = QPoint(slider.width() - 1, 10)
+                left = Qt.MouseButton.LeftButton
+                with patch.object(window._mpris, "seek_fraction") as seek:
+                    QTest.mouseClick(slider, left, pos=mid)
+                    seek.assert_called_once_with(0.5)
+                    QTest.mousePress(slider, left, pos=mid)
+                    QTest.mouseMove(slider, end)
+                    nook.update_media(state)
+                    self.assertEqual(nook._elapsed.text(), "3:20")
+                    self.assertEqual(seek.call_count, 1)
+                    QTest.mouseRelease(slider, left, pos=end)
+                    seek.assert_called_with(1.0)
+                    QTest.keyClick(slider, Qt.Key.Key_Left)
+                    self.assertEqual(seek.call_count, 3)
+                    QTest.mousePress(slider, left, pos=mid)
+                    nook.update_media(MediaState(active=True, title="Next", length_us=150000000))
+                    QTest.mouseRelease(slider, left, pos=end)
+                    self.assertEqual(seek.call_count, 3)
+            finally:
+                window.close()
+                app.processEvents()

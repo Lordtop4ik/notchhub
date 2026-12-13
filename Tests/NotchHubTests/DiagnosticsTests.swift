@@ -31,3 +31,24 @@ import Testing
     client.set(true, crash: false)
     #expect(try session(client) != id)
 }
+
+@MainActor
+@Test func diagnosticsStartPreservesExplicitChoices() throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let keys = ["nh.crashes", "nh.analytics", "SUEnableAutomaticChecks"]
+    Diagnostics(defaults: defaults, config: [:]).start()
+    for key in keys {
+        #expect(defaults.bool(forKey: key))
+        defaults.set(false, forKey: key)
+    }
+    let client = Diagnostics(defaults: defaults, config: ["PostHogKey": "phc_test"])
+    client.start()
+    for key in keys { #expect(!defaults.bool(forKey: key)) }
+    #expect(client.analyticsPayload(.crash_detected) == nil)
+    client.set(true, crash: false)
+    #expect(client.analyticsPayload(.crash_detected) == nil)
+    client.set(true, crash: true)
+    #expect(client.analyticsPayload(.crash_detected) != nil)
+}

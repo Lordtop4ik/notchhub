@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 PACKAGE_NAME = "notchhub"
-VERSION = "1.0.7"
+VERSION = "1.0.10"
 ARCH = "all"
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -221,7 +221,7 @@ def build_deb(output_path: Path | None = None) -> Path:
         f"Architecture: {ARCH}\n"
         f"Maintainer: NotchHub <notchhub@local>\n"
         f"Installed-Size: {installed_kb}\n"
-        f"Depends: python3 (>= 3.10), python3-pyqt6, python3-dbus\n"
+        f"Depends: python3 (>= 3.10), python3-pyqt6, python3-dbus, pkexec | policykit-1, apt\n"
         f"Recommends: python3-pyqt6.qtmultimedia, libnotify-bin, xdg-utils\n"
         f"Description: Interactive notch utility for Linux desktops\n"
         f" NotchHub brings an interactive Dynamic Island / notch bar to Ubuntu\n"

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QPixmap
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -23,11 +23,14 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QStyle,
+    QStyleOptionSlider,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from .appearance import rounded_cover, set_symbol
 from .managers import NOTE_COLORS, NotesManager, TasksManager, TimerManager
 from .settings_store import NotchSettings
 from .system_linux import MediaState, MprisController
@@ -35,10 +38,11 @@ from .system_linux import MediaState, MprisController
 
 def _make_card(width: int) -> QFrame:
     card = QFrame()
+    card.setObjectName("nookCard")
     card.setFixedWidth(width)
     card.setFixedHeight(168)
     card.setStyleSheet(
-        "QFrame { background-color: #0b0b0c; border: 1px solid #1e1e22; border-radius: 14px; }"
+        "QFrame#nookCard { background: rgba(255,255,255,12); border: 1px solid rgba(255,255,255,15); border-radius: 19px; }"
     )
     return card
 
@@ -54,6 +58,39 @@ def _icon_btn(text: str, tooltip: str = "", size: int = 28) -> QPushButton:
         "QPushButton:hover { background: #2c2c32; }"
     )
     return btn
+
+
+class _SeekSlider(QSlider):
+    """Treat the entire groove as a drag target, including an ordinary click."""
+
+    def _move_to(self, event) -> None:
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        handle = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self
+        )
+        self.setSliderPosition(QStyle.sliderValueFromPosition(
+            self.minimum(), self.maximum(), round(event.position().x() - handle.width() / 2),
+            max(1, self.width() - handle.width()), option.upsideDown
+        ))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setSliderDown(True)
+            self._move_to(event)
+            event.accept()
+        else:
+            event.ignore()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown():
+            self._move_to(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown() and event.button() == Qt.MouseButton.LeftButton:
+            self._move_to(event)
+            self.setSliderDown(False)
+            event.accept()
 
 
 class NookTabWidget(QWidget):
@@ -78,7 +115,8 @@ class NookTabWidget(QWidget):
         self._net = QNetworkAccessManager(self)
         self._current_art_url = ""
         self._art_retry_at = None
-        self._seeking = False
+        self._seek_track = None
+        self._duration = 0
         self._clipboard_items: list[str] = []
 
         root = QVBoxLayout(self)
@@ -98,10 +136,13 @@ class NookTabWidget(QWidget):
         )
 
         self._strip = QWidget()
-        self._strip.setStyleSheet("background: transparent;")
+        self._strip.setObjectName("strip")
+        self._strip.setStyleSheet("QWidget#strip { background: transparent; }")
+        self._scroll.viewport().setStyleSheet("background: transparent;")
         self._strip_layout = QHBoxLayout(self._strip)
-        self._strip_layout.setContentsMargins(6, 4, 6, 4)
-        self._strip_layout.setSpacing(10)
+        self._strip_layout.setContentsMargins(0, 4, 0, 4)
+        self._strip_layout.setSpacing(12)
+        self._strip_layout.addStretch(1)
 
         # Build modular cards
         self._music_card = self._build_music_card()
@@ -123,6 +164,9 @@ class NookTabWidget(QWidget):
         ):
             self._strip_layout.addWidget(card)
 
+        self._empty = QLabel("Enable widgets in Settings to fill your Nook")
+        self._empty.setStyleSheet("color: #b7b7bf; font-size: 13px;")
+        self._strip_layout.addWidget(self._empty)
         self._strip_layout.addStretch(1)
         self._scroll.setWidget(self._strip)
         root.addWidget(self._scroll)
@@ -134,7 +178,7 @@ class NookTabWidget(QWidget):
     # ------------------------------------------------------------------
     # Settings application
     # ------------------------------------------------------------------
-    def apply_settings(self, s: NotchSettings) -> None:
+    def apply_settings(self, s: NotchSettings, available_width: int = 478) -> None:
         if self._clipboard_enabled != s.widget_clipboard:
             self._clipboard_enabled = s.widget_clipboard
             cb = QApplication.clipboard()
@@ -146,6 +190,9 @@ class NookTabWidget(QWidget):
                 self._clear_clipboard()
         self._glow_enabled = s.ambient_glow
         self._update_glow()
+        self._scrubber.setVisible(s.show_track_progress)
+        self._elapsed.setVisible(s.show_track_progress)
+        self._remaining.setVisible(s.show_track_progress)
         self._music_card.setVisible(s.widget_music)
         self._calendar_card.setVisible(s.widget_calendar)
         self._timer_card.setVisible(s.widget_timer)
@@ -153,115 +200,162 @@ class NookTabWidget(QWidget):
         self._tasks_card.setVisible(s.widget_tasks)
         self._clipboard_card.setVisible(s.widget_clipboard)
         self._actions_card.setVisible(s.widget_actions)
+        others = any((s.widget_calendar, s.widget_timer, s.widget_notes, s.widget_tasks,
+                      s.widget_clipboard, s.widget_actions))
+        self._music_card.setFixedWidth(266 if others else max(266, min(available_width, 478)))
+        self._empty.setVisible(not (others or s.widget_music))
+
+    def content_width(self) -> int:
+        return self._strip_layout.sizeHint().width()
 
     # ------------------------------------------------------------------
     # 1. Music Card
     # ------------------------------------------------------------------
     def _build_music_card(self) -> QFrame:
-        card = _make_card(248)
+        card = _make_card(266)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(14, 11, 14, 11)
+        lay.setSpacing(3)
 
         top = QHBoxLayout()
         top.setSpacing(10)
 
         artwork = QWidget()
-        artwork.setFixedSize(72, 72)
+        artwork.setFixedSize(84, 84)
         self._halo = QLabel(artwork)
-        self._halo.setGeometry(6, 6, 60, 60)
+        self._halo.setGeometry(7, 7, 70, 70)
         self._halo.setScaledContents(True)
         self._halo.setStyleSheet("background: transparent; border: none;")
         blur = QGraphicsBlurEffect(self._halo)
-        blur.setBlurRadius(7)
+        blur.setBlurRadius(13)
         self._halo.setGraphicsEffect(blur)
         self._halo.hide()
         self._art_label = QLabel("♪", artwork)
         self._art_label.move(8, 8)
-        self._art_label.setFixedSize(56, 56)
+        self._art_label.setFixedSize(68, 68)
         self._art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._art_label.setStyleSheet(
-            "background: #1c1c20; color: #8e8e93; border-radius: 10px; font-size: 22px; border: none;"
+            "background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #348875,stop:1 #263140); "
+            "color: white; border-radius: 14px; font-size: 30px; border: none;"
         )
         top.addWidget(artwork)
 
         meta = QVBoxLayout()
-        meta.setSpacing(2)
+        meta.setSpacing(3)
+        meta.addStretch()
         self._track_title = QLabel("Nothing Playing")
-        self._track_title.setStyleSheet("color: #ffffff; font-size: 13px; font-weight: 600; border: none;")
-        self._track_artist = QLabel("Spotify / Browser / MPRIS")
-        self._track_artist.setStyleSheet("color: #8e8e93; font-size: 11px; border: none;")
-        self._track_source = QLabel("MPRIS")
-        self._track_source.setStyleSheet("color: #64d2ff; font-size: 10px; border: none;")
-        meta.addWidget(self._track_title)
-        meta.addWidget(self._track_artist)
-        meta.addWidget(self._track_source)
-        meta.addStretch(1)
-        top.addLayout(meta, 1)
-        lay.addLayout(top)
+        self._track_title.setStyleSheet("color: white; font-size: 15px; font-weight: 600;")
+        self._track_artist = QLabel("Start music in a player")
+        self._track_artist.setStyleSheet("color: #b8b8c0; font-size: 12px;")
+        for label in (self._track_title, self._track_artist):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            meta.addWidget(label)
 
-        self._scrubber = QSlider(Qt.Orientation.Horizontal)
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
+        for symbol, tip, action in (
+            ("previous", "Previous", self._mpris.previous_track),
+            ("play", "Play / Pause", self._mpris.play_pause),
+            ("next", "Next", self._mpris.next_track),
+        ):
+            button = _icon_btn("", tip, 32)
+            button.setStyleSheet(
+                "QPushButton { background: transparent; border: none; border-radius: 16px; }"
+                "QPushButton:hover { background: rgba(255,255,255,26); }"
+                "QPushButton:pressed { background: rgba(255,255,255,45); }"
+            )
+            set_symbol(button, symbol, 19 if symbol == "play" else 16)
+            button.clicked.connect(action)
+            controls.addWidget(button)
+            if symbol == "play":
+                self._play_btn = button
+        controls.addStretch()
+        meta.addLayout(controls)
+        meta.addStretch()
+        top.addLayout(meta, 1)
+        lay.addLayout(top, 1)
+
+        self._scrubber = _SeekSlider(Qt.Orientation.Horizontal)
+        self._scrubber.setFixedHeight(20)
+        self._scrubber.setEnabled(False)
+        self._scrubber.setCursor(Qt.CursorShape.PointingHandCursor)
         self._scrubber.setRange(0, 1000)
         self._scrubber.setValue(0)
         self._scrubber.setStyleSheet(
-            "QSlider::groove:horizontal { height: 4px; background: #26262b; border-radius: 2px; }"
+            "QSlider::groove:horizontal { height: 4px; background: #515155; border-radius: 2px; }"
             "QSlider::sub-page:horizontal { background: #ffffff; border-radius: 2px; }"
             "QSlider::handle:horizontal { width: 10px; height: 10px; margin: -3px 0; background: #ffffff; border-radius: 5px; }"
         )
-        self._scrubber.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
-        self._scrubber.sliderReleased.connect(self._on_scrub_released)
+        self._scrubber.sliderMoved.connect(self._preview_seek)
+        self._scrubber.sliderReleased.connect(self._commit_seek)
+        self._scrubber.actionTriggered.connect(self._slider_action)
         lay.addWidget(self._scrubber)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(10)
-        controls.addStretch(1)
-        prev_btn = _icon_btn("⏮", "Previous", 30)
-        self._play_btn = _icon_btn("▶", "Play / Pause", 34)
-        next_btn = _icon_btn("⏭", "Next", 30)
-        prev_btn.clicked.connect(self._mpris.previous_track)
-        self._play_btn.clicked.connect(self._mpris.play_pause)
-        next_btn.clicked.connect(self._mpris.next_track)
-        controls.addWidget(prev_btn)
-        controls.addWidget(self._play_btn)
-        controls.addWidget(next_btn)
-        controls.addStretch(1)
-        lay.addLayout(controls)
+        footer = QHBoxLayout()
+        self._elapsed = QLabel()
+        self._track_source = QLabel()
+        self._remaining = QLabel()
+        for label in (self._elapsed, self._track_source, self._remaining):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setStyleSheet("color: #b6b6bd; font-size: 11px;")
+        footer.addWidget(self._elapsed)
+        footer.addStretch()
+        footer.addWidget(self._track_source)
+        footer.addStretch()
+        footer.addWidget(self._remaining)
+        lay.addLayout(footer)
         return card
 
-    def _on_scrub_released(self) -> None:
-        self._seeking = False
-        self._mpris.seek_fraction(self._scrubber.value() / 1000.0)
+    def _slider_action(self, action: int) -> None:
+        # Keyboard and wheel actions do not emit sliderReleased.
+        if not self._scrubber.isSliderDown():
+            self._commit_seek()
+
+    def _commit_seek(self) -> None:
+        if self._seek_track is not None:
+            value = self._scrubber.sliderPosition()
+            self._preview_seek(value)
+            self._mpris.seek_fraction(value / self._scrubber.maximum())
+
+    def _preview_seek(self, value: int) -> None:
+        self._show_time(self._duration * value // self._scrubber.maximum())
+
+    def _show_time(self, elapsed: int) -> None:
+        remaining = self._duration - elapsed
+        self._elapsed.setText(f"{elapsed // 60}:{elapsed % 60:02}" if self._duration else "")
+        self._remaining.setText(f"−{remaining // 60}:{remaining % 60:02}" if self._duration else "")
 
     def update_media(self, state: MediaState) -> None:
-        self._playing = state.active and state.playing
-        self._track_title.setToolTip(state.title)
-        self._track_artist.setToolTip(" · ".join(filter(None, (state.artist, state.album))))
-        if state.active:
-            title = state.title if len(state.title) <= 24 else state.title[:23] + "…"
-            artist = state.artist if len(state.artist) <= 26 else state.artist[:25] + "…"
-            self._track_title.setText(title)
-            self._track_artist.setText(artist or "Unknown Artist")
-            if state.is_live:
-                self._track_source.setText(f"● LIVE · {state.player_name}")
-                self._track_source.setStyleSheet("color: #ff453a; font-size: 10px; font-weight: 700; border: none;")
-                self._scrubber.setEnabled(False)
-                self._scrubber.setValue(1000)
-            else:
-                self._track_source.setText(state.player_name)
-                self._track_source.setStyleSheet("color: #64d2ff; font-size: 10px; border: none;")
-                self._scrubber.setEnabled(state.length_us > 0)
-                if not self._seeking:
-                    self._scrubber.setValue(int(state.progress * 1000))
-            self._play_btn.setText("⏸" if state.playing else "▶")
-            self._load_art(state.art_url)
-        else:
-            self._track_title.setText("Nothing Playing")
-            self._track_artist.setText("Spotify / Browser / MPRIS")
-            self._track_source.setText("Idle")
-            self._play_btn.setText("▶")
-            if not self._seeking:
-                self._scrubber.setValue(0)
-            self._load_art("")
+        playing = state.active and state.playing
+        if playing != self._playing:
+            set_symbol(self._play_btn, "pause" if playing else "play", 19)
+            self._playing = playing
+        width = self._music_card.width() - 128
+        title = (state.title or "Unknown Track") if state.active else "Nothing Playing"
+        artist = (state.artist or state.album or "Unknown Artist") if state.active else "Start music in a player"
+        for label, text in ((self._track_title, title), (self._track_artist, artist)):
+            label.setToolTip(text)
+            label.setText(label.fontMetrics().elidedText(" ".join(text.split()), Qt.TextElideMode.ElideRight, width))
+        source = state.player_name if state.active else ""
+        if state.is_live:
+            source = f"● LIVE  {source}"
+        self._track_source.setStyleSheet(f"color: {'#ff7970' if state.is_live else '#82dec9'}; font-size: 11px;")
+        self._track_source.setText(self._track_source.fontMetrics().elidedText(
+            source, Qt.TextElideMode.ElideRight, width - 12
+        ))
+        timed = state.active and not state.is_live and state.length_us > 0
+        self._duration = state.length_us // 1_000_000 if timed else 0
+        track = (state.bus_name, state.track_id, state.title) if timed and state.can_seek else None
+        if track != self._seek_track:
+            self._seek_track = None
+            self._scrubber.setSliderDown(False)
+            self._seek_track = track
+        self._scrubber.setEnabled(track is not None)
+        self._scrubber.setToolTip("Seeking unavailable" if timed and not state.can_seek else "")
+        if not self._scrubber.isSliderDown():
+            self._scrubber.setValue(1000 if state.is_live else int(state.progress * 1000))
+            self._show_time(min(self._duration, max(0, state.position_us // 1_000_000)))
+        self._load_art(state.art_url if state.active else "")
         self._update_glow()
 
     def _update_glow(self) -> None:
@@ -304,13 +398,7 @@ class NookTabWidget(QWidget):
             reply.deleteLater()
 
     def _set_art_pixmap(self, pm: QPixmap) -> None:
-        scaled = pm.scaled(
-            56,
-            56,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        scaled = scaled.copy((scaled.width() - 56) // 2, (scaled.height() - 56) // 2, 56, 56)
+        scaled = rounded_cover(pm, self._art_label.width(), 14)
         self._halo.setPixmap(scaled)
         self._update_glow()
         self._art_label.setPixmap(scaled)
@@ -374,7 +462,7 @@ class NookTabWidget(QWidget):
         lay.setSpacing(6)
 
         hdr = QLabel("Timer")
-        hdr.setStyleSheet("color: #8e8e93; font-size: 11px; font-weight: 600; border: none;")
+        hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         lay.addWidget(hdr)
 
         self._timer_display = QLabel(self._timer.formatted)
@@ -433,12 +521,12 @@ class NookTabWidget(QWidget):
     def _build_notes_card(self) -> QFrame:
         card = _make_card(205)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setContentsMargins(13, 12, 13, 12)
         lay.setSpacing(6)
 
         hdr = QHBoxLayout()
         lbl = QLabel("Quick Note")
-        lbl.setStyleSheet("color: #8e8e93; font-size: 11px; font-weight: 600; border: none;")
+        lbl.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         hdr.addWidget(lbl)
         hdr.addStretch(1)
 
@@ -485,20 +573,21 @@ class NookTabWidget(QWidget):
     # 5. Tasks Card
     # ------------------------------------------------------------------
     def _build_tasks_card(self) -> QFrame:
-        card = _make_card(198)
+        card = _make_card(208)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setContentsMargins(13, 12, 13, 12)
         lay.setSpacing(5)
 
         hdr = QLabel("Tasks")
-        hdr.setStyleSheet("color: #8e8e93; font-size: 11px; font-weight: 600; border: none;")
+        hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         lay.addWidget(hdr)
 
         self._task_input = QLineEdit()
-        self._task_input.setPlaceholderText("Add task + Enter…")
+        self._task_input.setPlaceholderText("Add a task…")
         self._task_input.setStyleSheet(
-            "QLineEdit { background: #141418; color: #ffffff; border: 1px solid #26262c; "
-            "border-radius: 6px; padding: 4px 6px; font-size: 11px; }"
+            "QLineEdit { background: #303033; color: white; border: 1px solid #404044; "
+            "border-radius: 9px; padding: 6px 9px; font-size: 12px; }"
+            "QLineEdit:focus { border-color: #72d9c2; }"
         )
         self._task_input.returnPressed.connect(self._add_task)
         self._task_input.focusInEvent = self._wrap_focus(self._task_input.focusInEvent, True)
@@ -531,16 +620,21 @@ class NookTabWidget(QWidget):
             rlay = QHBoxLayout(row)
             rlay.setContentsMargins(0, 0, 0, 0)
             rlay.setSpacing(4)
-            cb = QCheckBox(task.title[:22] + ("…" if len(task.title) > 22 else ""))
+            cb = QCheckBox()
             cb.setChecked(task.done)
             cb.setStyleSheet(
-                f"QCheckBox {{ color: {'#66666e' if task.done else '#f2f2f7'}; font-size: 11px; border: none; }}"
+                "QCheckBox::indicator { width: 13px; height: 13px; border-radius: 7px; border: 1px solid #92929c; }"
+                "QCheckBox::indicator:checked { background: #82dec9; border: 1px solid #82dec9; }"
+                f"QCheckBox {{ color: {'#96969e' if task.done else '#f2f2f7'}; font-size: 11px; border: none; }}"
             )
+            cb.ensurePolished()
+            caption = cb.fontMetrics().elidedText(task.title, Qt.TextElideMode.ElideRight, 134)
+            cb.setText(caption.replace("&", "&&"))
             cb.stateChanged.connect(lambda _, tid=task.id: self._toggle_task(tid))
             del_btn = QPushButton("×")
             del_btn.setFixedSize(16, 16)
             del_btn.setStyleSheet(
-                "QPushButton { background: transparent; color: #66666e; border: none; font-size: 12px; }"
+                "QPushButton { background: transparent; color: #aaaab2; border: none; font-size: 12px; }"
                 "QPushButton:hover { color: #ff6b6b; }"
             )
             del_btn.clicked.connect(lambda _, tid=task.id: self._delete_task(tid))
@@ -560,18 +654,18 @@ class NookTabWidget(QWidget):
     # 6. Clipboard History Card
     # ------------------------------------------------------------------
     def _build_clipboard_card(self) -> QFrame:
-        card = _make_card(192)
+        card = _make_card(204)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setContentsMargins(13, 12, 13, 12)
         lay.setSpacing(5)
 
         hdr_row = QHBoxLayout()
         hdr = QLabel("Clipboard")
-        hdr.setStyleSheet("color: #8e8e93; font-size: 11px; font-weight: 600; border: none;")
+        hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         clear_btn = QPushButton("Clear")
         clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_btn.setStyleSheet(
-            "QPushButton { background: transparent; color: #66666e; border: none; font-size: 10px; }"
+            "QPushButton { background: transparent; color: #aaaab2; border: none; font-size: 10px; }"
             "QPushButton:hover { color: #ffffff; }"
         )
         clear_btn.clicked.connect(self._clear_clipboard)
@@ -611,19 +705,21 @@ class NookTabWidget(QWidget):
                 item.widget().deleteLater()
         if not self._clipboard_items:
             empty = QLabel("Copy text to see history")
-            empty.setStyleSheet("color: #55555c; font-size: 10px; border: none;")
+            empty.setStyleSheet("color: #aaaab2; font-size: 12px; border: none;")
             self._cb_layout.addWidget(empty)
             return
         for entry in self._clipboard_items[:4]:
             one_line = " ".join(entry.split())
-            preview = one_line[:24] + ("…" if len(one_line) > 24 else "")
-            b = QPushButton(preview)
+            b = QPushButton()
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
-                "QPushButton { text-align: left; background: #141418; color: #d1d1d6; border: none; "
-                "border-radius: 6px; padding: 4px 6px; font-size: 10px; }"
-                "QPushButton:hover { background: #24242b; color: #ffffff; }"
+                "QPushButton { text-align: left; background: #303033; color: #ededf1; border: none; "
+                "border-radius: 8px; padding: 5px 8px; font-size: 12px; }"
+                "QPushButton:hover { background: #404044; color: #ffffff; }"
             )
+            b.ensurePolished()
+            preview = b.fontMetrics().elidedText(one_line, Qt.TextElideMode.ElideRight, 156)
+            b.setText(preview.replace("&", "&&"))
             b.clicked.connect(lambda _, t=entry: QApplication.clipboard().setText(t))
             self._cb_layout.addWidget(b)
 
@@ -633,11 +729,11 @@ class NookTabWidget(QWidget):
     def _build_actions_card(self) -> QFrame:
         card = _make_card(150)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setContentsMargins(13, 12, 13, 12)
         lay.setSpacing(6)
 
         hdr = QLabel("Quick Actions")
-        hdr.setStyleSheet("color: #8e8e93; font-size: 11px; font-weight: 600; border: none;")
+        hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         lay.addWidget(hdr)
 
         for label, cb in (

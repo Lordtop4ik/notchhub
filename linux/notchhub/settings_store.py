@@ -45,6 +45,8 @@ class NotchSettings:
     glass_opacity: float = 1.0
     ambient_glow: bool = False
     show_battery_hud: bool = True
+    show_idle_clock: bool = True
+    show_track_progress: bool = True
     show_downloads_banner: bool = False
     launch_at_login: bool = False
     # Toggleable Nook widgets
