@@ -26,6 +26,8 @@ enum NotchDropZone: Equatable {
 @Observable
 final class NotchState {
     var onExpand: (() -> Void)?
+    var onDragFeedback: (() -> Void)?
+    private var didPulseForDrag = false
     private var previewTask: Task<Void, Never>?
     var isExpanded: Bool = false
     var isHoveringNotch: Bool = false
@@ -39,7 +41,9 @@ final class NotchState {
                       width: isHoveringDownload ? (detailed ? 218 : 130) : diameter, height: diameter)
     }
     var isDraggingOver: Bool = false
-    var isDraggingOut: Bool = false
+    var isDraggingOut: Bool = false {
+        didSet { if isDraggingOut && !oldValue { onDragFeedback?() } }
+    }
     var isDropPopupActive: Bool = false
     var hoveredDropZone: NotchDropZone = .none
     var isPinned: Bool = false
@@ -113,14 +117,33 @@ final class NotchState {
         expand(tab: targetTab)
     }
 
-    func openDropPopup() {
-        hoverOpenTask?.cancel()
-        hoverOpenTask = nil
+    func updateDropTarget(_ zone: NotchDropZone, dualZone: Bool) {
+        guard !isDraggingOut, zone != .none else { return }
+        let target: NotchDropZone = dualZone && !isExpanded ? zone : .tray
+        guard !isDraggingOver || hoveredDropZone != target else { return }
+        cancelHoverExpand()
         isDraggingOver = true
-        if !isExpanded {
+        if !didPulseForDrag {
+            didPulseForDrag = true
+            onDragFeedback?()
+        }
+        if dualZone && !isExpanded {
             isHoveringDownload = false
             isDropPopupActive = true
+        } else {
+            revealTrayForDrop()
         }
+        hoveredDropZone = target
+    }
+
+    // Leaving the target does not end a drag. AppKit can re-enter during the same gesture.
+    func finishDrag() {
+        didPulseForDrag = false
+        closeDropPopup()
+    }
+
+    func revealTrayForDrop() {
+        expand(tab: .tray, feedback: false)
     }
 
     func closeDropPopup() {
@@ -150,7 +173,7 @@ final class NotchState {
         previewTask = nil
     }
 
-    func expand(tab: NotchTab? = nil) {
+    func expand(tab: NotchTab? = nil, feedback: Bool = true) {
         hoverOpenTask?.cancel()
         hoverOpenTask = nil
         isDropPopupActive = false
@@ -161,8 +184,8 @@ final class NotchState {
             selectedTab = tab
         }
         if !isExpanded {
+            if feedback { onExpand?() }
             isExpanded = true
-            onExpand?()
         }
     }
 
@@ -182,7 +205,7 @@ final class NotchState {
         hoverOpenTask?.cancel()
         hoverOpenTask = nil
         isPinned = false
-        isDropPopupActive = false
+        closeDropPopup()
         isHoveringDownload = false
         isHoveringLeftArtwork = false
         hoveredDropZone = .none

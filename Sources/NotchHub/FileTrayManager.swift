@@ -29,16 +29,19 @@ struct TrayFileItem: Identifiable, Hashable {
 final class FileTrayManager {
     var items: [TrayFileItem] = []
     var selectedIDs: Set<UUID> = []
-    var selectionAnchorID: UUID?
+    private var selectionAnchorID: UUID?
+    private(set) var selectionFocusID: UUID?
     var statusMessage: String?
     var recentDropPulse: Bool = false
 
     let dropStorageDirectory: URL
-    private let persistenceKey = "nh.trayFilePaths.v1"
+    private let defaults: UserDefaults
+    private let persistenceKey = "nh.trayFilePaths.v2"
     private var statusClearTask: Task<Void, Never>?
     private var pulseClearTask: Task<Void, Never>?
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = appSupport
@@ -61,20 +64,21 @@ final class FileTrayManager {
     func addFiles(_ urls: [URL], isManagedCopy: Bool = false) {
         var addedCount = 0
         var movedCount = 0
-        for url in urls.reversed() {
+        for url in urls {
             let standardized = url.standardizedFileURL
             if let existingIndex = items.firstIndex(where: { $0.url.standardizedFileURL == standardized }) {
-                if existingIndex != 0 {
+                if existingIndex != items.count - 1 {
                     let existing = items.remove(at: existingIndex)
-                    items.insert(existing, at: 0)
+                    items.append(existing)
                     movedCount += 1
                 }
             } else {
-                items.insert(TrayFileItem(url: standardized, isManagedCopy: isManagedCopy), at: 0)
+                items.append(TrayFileItem(url: standardized, isManagedCopy: isManagedCopy))
                 addedCount += 1
             }
         }
         if addedCount > 0 || movedCount > 0 {
+            Diagnostics.shared.record(.tray_add)
             persistItems()
             triggerDropPulse()
             if addedCount > 0 {
@@ -114,20 +118,22 @@ final class FileTrayManager {
             } else {
                 selectedIDs = rangeIDs
             }
+            selectionFocusID = item.id
         } else if modifiers.contains(.command) {
             if selectedIDs.contains(item.id) {
                 selectedIDs.remove(item.id)
             } else {
                 selectedIDs.insert(item.id)
             }
-            selectionAnchorID = item.id
+            selectionAnchorID = selectedIDs.contains(item.id) ? item.id : selectedItems.last?.id
+            selectionFocusID = selectionAnchorID
         } else {
             if selectedIDs == [item.id] {
-                selectedIDs.removeAll()
-                selectionAnchorID = nil
+                clearSelection()
             } else {
                 selectedIDs = [item.id]
                 selectionAnchorID = item.id
+                selectionFocusID = item.id
             }
         }
     }
@@ -137,6 +143,7 @@ final class FileTrayManager {
         if selectionAnchorID == nil {
             selectionAnchorID = items.first?.id
         }
+        selectionFocusID = selectionAnchorID
         if !items.isEmpty {
             showStatus("Selected \(items.count)")
         }
@@ -145,30 +152,22 @@ final class FileTrayManager {
     func clearSelection() {
         selectedIDs.removeAll()
         selectionAnchorID = nil
+        selectionFocusID = nil
     }
 
     func moveSelection(offset: Int, extending: Bool) {
         guard !items.isEmpty else { return }
-        let currentIndex: Int
-        if let anchor = selectionAnchorID, let idx = items.firstIndex(where: { $0.id == anchor }) {
-            currentIndex = idx
-        } else if let firstSelected = items.firstIndex(where: { selectedIDs.contains($0.id) }) {
-            currentIndex = firstSelected
+        let current = items.firstIndex { $0.id == selectionFocusID }
+            ?? items.firstIndex { selectedIDs.contains($0.id) }
+        let next = current.map { max(0, min(items.count - 1, $0 + offset)) }
+            ?? (offset >= 0 ? 0 : items.count - 1)
+        selectionFocusID = items[next].id
+        if extending, let anchor = items.firstIndex(where: { $0.id == selectionAnchorID }) {
+            selectedIDs = Set(items[min(anchor, next)...max(anchor, next)].map(\.id))
         } else {
-            let target = offset >= 0 ? 0 : (items.count - 1)
-            selectedIDs = [items[target].id]
-            selectionAnchorID = items[target].id
-            return
+            selectionAnchorID = items[next].id
+            selectedIDs = [items[next].id]
         }
-
-        let nextIndex = max(0, min(items.count - 1, currentIndex + offset))
-        let nextItem = items[nextIndex]
-        if extending {
-            selectedIDs.insert(nextItem.id)
-        } else {
-            selectedIDs = [nextItem.id]
-        }
-        selectionAnchorID = nextItem.id
     }
 
     // MARK: - Clipboard
@@ -219,28 +218,45 @@ final class FileTrayManager {
     // MARK: - File Actions
 
     func remove(_ item: TrayFileItem) {
-        items.removeAll { $0.id == item.id }
-        selectedIDs.remove(item.id)
-        if selectionAnchorID == item.id {
-            selectionAnchorID = nil
+        removeItems([item.id])
+    }
+
+    private func removeItems(_ ids: Set<UUID>) {
+        items.removeAll { ids.contains($0.id) }
+        selectedIDs.subtract(ids)
+        if let focus = selectionFocusID, ids.contains(focus) {
+            selectionFocusID = selectedItems.first?.id
+        }
+        if let anchor = selectionAnchorID, ids.contains(anchor) {
+            selectionAnchorID = selectionFocusID
         }
         persistItems()
+    }
+
+    // Only check external paths when Tray is opened. Keep inaccessible files.
+    func refreshMissingFiles() async {
+        let snapshot = items
+        let missing = await Task.detached(priority: .utility) {
+            Set(snapshot.compactMap { item -> UUID? in
+                guard !item.url.path.hasPrefix("/Volumes/") else { return nil }
+                var info = stat()
+                return lstat(item.url.path, &info) == -1 && errno == ENOENT ? item.id : nil
+            })
+        }.value
+        if !Task.isCancelled, !missing.isEmpty { removeItems(missing) }
     }
 
     func removeSelected() {
         guard !selectedIDs.isEmpty else { return }
         let count = selectedIDs.count
-        items.removeAll { selectedIDs.contains($0.id) }
-        selectedIDs.removeAll()
-        selectionAnchorID = nil
-        persistItems()
+        removeItems(selectedIDs)
+        clearSelection()
         showStatus("Removed \(count)")
     }
 
     func clearAll() {
         items.removeAll()
-        selectedIDs.removeAll()
-        selectionAnchorID = nil
+        clearSelection()
         persistItems()
     }
 
@@ -294,11 +310,14 @@ final class FileTrayManager {
 
     private func persistItems() {
         let paths = items.map { $0.url.path }
-        UserDefaults.standard.set(paths, forKey: persistenceKey)
+        defaults.set(paths, forKey: persistenceKey)
     }
 
     private func restorePersistedItems() {
-        guard let paths = UserDefaults.standard.stringArray(forKey: persistenceKey) else { return }
+        // Previous versions stored the newest drop first.
+        guard let paths = defaults.stringArray(forKey: persistenceKey)
+            ?? defaults.stringArray(forKey: "nh.trayFilePaths.v1").map({ Array($0.reversed()) })
+        else { return }
         let fm = FileManager.default
         let valid = paths.compactMap { path -> TrayFileItem? in
             // Restoring an external reference must not probe a protected folder at launch.

@@ -45,11 +45,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.2</string>
+    <string>1.0.3</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>5</string>
     <key>SUFeedURL</key>
-    <string>https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/appcast.xml</string>
+    <string>https://github.com/Lordtop4ik/notchhub/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>c2MR7peT+mFaTO7dM1CUxa9hmP8ic8Mv8pdai6UC04E=</string>
     <key>SURequireSignedFeed</key>

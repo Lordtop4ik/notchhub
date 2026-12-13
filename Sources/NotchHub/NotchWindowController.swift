@@ -30,6 +30,32 @@ struct DropDestination {
     }
 }
 
+// A single drag can produce several callbacks, including failures, in any order.
+@MainActor
+final class PromisedDrop {
+    private var files: [[URL]]
+    private var remaining = 0
+    private let deliver: ([URL]) -> Void
+
+    init(count: Int, deliver: @escaping ([URL]) -> Void) {
+        files = Array(repeating: [], count: count)
+        self.deliver = deliver
+    }
+
+    func expectFiles(_ count: Int) {
+        remaining += max(1, count)
+    }
+
+    func received(_ url: URL?, from index: Int) {
+        if let url { files[index].append(url) }
+        remaining -= 1
+        if remaining == 0 {
+            let urls = files.flatMap { $0 }
+            if !urls.isEmpty { deliver(urls) }
+        }
+    }
+}
+
 private final class NotchDropContainerView: NSView {
     private let state: NotchState
     private let tray: FileTrayManager
@@ -76,20 +102,14 @@ private final class NotchDropContainerView: NSView {
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard !state.isDraggingOut else { return [] }
         destination = DropDestination(dualZone: settings.dualZoneDropPopup && !state.isExpanded)
-        state.isDraggingOver = true
-        if destination.dualZone {
-            state.openDropPopup()
-            state.hoveredDropZone = dropZone(sender)
-        } else {
-            state.expand(tab: .tray)
-        }
+        state.updateDropTarget(dropZone(sender), dualZone: destination.dualZone)
         return .copy
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard !state.isDraggingOut else { return [] }
         if destination.dualZone {
-            state.hoveredDropZone = dropZone(sender)
+            state.updateDropTarget(dropZone(sender), dualZone: true)
         }
         return .copy
     }
@@ -104,7 +124,7 @@ private final class NotchDropContainerView: NSView {
     override func draggingEnded(_ sender: any NSDraggingInfo) {
         guard !state.isDraggingOut else { return }
         destination = DropDestination()
-        state.closeDropPopup()
+        state.finishDrag()
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
@@ -121,23 +141,29 @@ private final class NotchDropContainerView: NSView {
             options: nil
         ) as? [NSFilePromiseReceiver], !receivers.isEmpty {
             let destDir = targetZone == .airdrop ? FileManager.default.temporaryDirectory : tray.dropStorageDirectory
-            for receiver in receivers {
+            let drop = PromisedDrop(count: receivers.count) { [weak self] urls in
+                guard let self else { return }
+                if targetZone == .airdrop {
+                    self.tray.shareViaAirDrop(urls)
+                } else {
+                    self.tray.addFiles(urls, isManagedCopy: true)
+                    self.state.revealTrayForDrop()
+                }
+            }
+            for (index, receiver) in receivers.enumerated() {
                 receiver.receivePromisedFiles(
                     atDestination: destDir,
                     options: [:],
                     operationQueue: promiseQueue
-                ) { [weak self] fileURL, error in
-                    guard error == nil else { return }
+                ) { fileURL, error in
+                    let result = error == nil ? fileURL : nil
                     Task { @MainActor in
-                        guard let self else { return }
-                        if targetZone == .airdrop {
-                            self.tray.shareViaAirDrop([fileURL])
-                        } else {
-                            self.tray.addFiles([fileURL], isManagedCopy: true)
-                            self.state.expand(tab: .tray)
-                        }
+                        drop.received(result, from: index)
                     }
                 }
+                // AppKit only populates fileNames after receivePromisedFiles.
+                let names = receiver.fileNames
+                drop.expectFiles(names.isEmpty ? receiver.fileTypes.count : names.count)
             }
             handled = true
         }
@@ -152,7 +178,7 @@ private final class NotchDropContainerView: NSView {
                 tray.shareViaAirDrop(urls)
             } else {
                 tray.addFiles(urls, isManagedCopy: false)
-                state.expand(tab: .tray)
+                state.revealTrayForDrop()
             }
             handled = true
         }
@@ -166,7 +192,7 @@ private final class NotchDropContainerView: NSView {
                 if targetZone == .airdrop {
                     tray.shareViaAirDrop([savedURL])
                 } else {
-                    state.expand(tab: .tray)
+                    state.revealTrayForDrop()
                 }
                 handled = true
             }
@@ -633,10 +659,7 @@ final class NotchWindowController {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
         ) { [weak self] event in
-            let eventType = event.type
-            Task { @MainActor in
-                self?.handlePointerEvent(NSEvent.mouseLocation, type: eventType)
-            }
+            self?.handlePointerEvent(NSEvent.mouseLocation, type: event.type)
         }
 
         localMonitor = NSEvent.addLocalMonitorForEvents(
@@ -652,10 +675,7 @@ final class NotchWindowController {
             if event.type == .leftMouseDown && self.state.isExpanded && event.window === self.panel {
                 self.panel.makeKeyAndOrderFront(nil)
             }
-            let eventType = event.type
-            Task { @MainActor in
-                self.handlePointerEvent(NSEvent.mouseLocation, type: eventType)
-            }
+            self.handlePointerEvent(NSEvent.mouseLocation, type: event.type)
             return event
         }
     }
@@ -667,6 +687,7 @@ final class NotchWindowController {
         let screen = targetScreen()
 
         if type == .leftMouseDown {
+            state.finishDrag()
             lastObservedDragPasteboardCount = NSPasteboard(name: .drag).changeCount
             return
         }
@@ -677,23 +698,26 @@ final class NotchWindowController {
             if isRealFileDrag && (dragActivationRect(on: screen).contains(location) ||
                (state.isShowingAnyExpandedUI && expandedHitRect(on: screen).contains(location))) {
                 panel.ignoresMouseEvents = false
-                panel.orderFrontRegardless()
+                if !state.isDraggingOver { panel.orderFrontRegardless() }
                 state.isHoveringNotch = true
-                if !state.isExpanded && settings.dualZoneDropPopup {
-                    state.openDropPopup()
-                } else {
-                    state.expand(tab: .tray)
-                }
+                let destination = DropDestination(dualZone: settings.dualZoneDropPopup && !state.isExpanded)
+                state.updateDropTarget(destination.zone(at: location.x, midpoint: screen.frame.midX),
+                                       dualZone: destination.dualZone)
+                return
+            }
+            // The monitor can open the panel before AppKit registers the drag.
+            if state.isDraggingOver && !expandedHitRect(on: screen).contains(location) {
+                state.closeDropPopup()
+                state.collapseIfUnpinned()
                 return
             }
         }
 
         if type == .leftMouseUp {
             lastObservedDragPasteboardCount = NSPasteboard(name: .drag).changeCount
-            if state.isDropPopupActive {
-                state.closeDropPopup()
-                return
-            }
+            let wasDraggingOver = state.isDraggingOver
+            state.finishDrag()
+            if wasDraggingOver { return }
         }
 
         if state.isShowingAnyExpandedUI {

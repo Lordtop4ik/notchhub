@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 PACKAGE_NAME = "notchhub"
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 ARCH = "all"
 
 ROOT_DIR = Path(__file__).resolve().parent

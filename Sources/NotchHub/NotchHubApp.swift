@@ -40,6 +40,7 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         permissions.onAccessibilityGranted = { [weak media] in media?.refreshAfterPermissionGranted() }
         state.onExpand = { [weak settings] in settings?.playFeedback() }
+        state.onDragFeedback = state.onExpand
         settings.onLanguageChanged = { [weak self] lang in
             self?.settingsWindow?.title = lang.t("NotchHub Settings", "Настройки NotchHub")
         }

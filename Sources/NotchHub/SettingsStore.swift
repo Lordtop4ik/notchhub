@@ -46,6 +46,8 @@ enum HoverDelayOption: Int, CaseIterable, Identifiable {
     }
 }
 
+enum PlayerStyle: String { case classic, vinyl }
+
 enum NotchAnimationStyle: String, CaseIterable, Identifiable {
     case fluid = "Fluid"
     case snappy = "Snappy"
@@ -259,6 +261,12 @@ final class SettingsStore {
     var translucentNotch: Bool {
         didSet { defaults.set(translucentNotch, forKey: "nh.translucentNotch") }
     }
+    var playerStyle: PlayerStyle {
+        didSet {
+            defaults.set(playerStyle.rawValue, forKey: "nh.playerStyle")
+            if playerStyle == .vinyl && oldValue != .vinyl { Diagnostics.shared.record(.vinyl_enabled) }
+        }
+    }
     var ambientGlow: Bool {
         didSet { defaults.set(ambientGlow, forKey: "nh.ambientGlow") }
     }
@@ -371,6 +379,7 @@ final class SettingsStore {
 
         self.accentThemeRaw = defaults.string(forKey: "nh.accentTheme") ?? NotchAccentTheme.blue.rawValue
         self.translucentNotch = defaults.object(forKey: "nh.translucentNotch") as? Bool ?? false
+        self.playerStyle = PlayerStyle(rawValue: defaults.string(forKey: "nh.playerStyle") ?? "") ?? .classic
         self.ambientGlow = defaults.object(forKey: "nh.ambientGlow") as? Bool ?? false
         self.animationStyleRaw = defaults.string(forKey: "nh.animationStyle") ?? NotchAnimationStyle.fluid.rawValue
     }
@@ -411,6 +420,7 @@ final class SettingsStore {
 
         accentTheme = .blue
         translucentNotch = false
+        playerStyle = .classic
         ambientGlow = false
         animationStyle = .fluid
     }

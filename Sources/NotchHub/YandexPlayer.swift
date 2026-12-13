@@ -6,6 +6,7 @@ struct YandexPlayer {
     private var playerDepth: Int?
     private var lastText: (depth: Int, label: String)?
     private(set) var artist: String?
+    private var linkedArtists: [String] = []
     private var linkTitle: String?
     private(set) var title: String?
     private(set) var albumID: String?
@@ -24,10 +25,20 @@ struct YandexPlayer {
             lastText = nil
             title = nil
             artist = nil
+            linkedArtists.removeAll()
             albumID = nil
             linkTitle = nil
         }
         if role == "AXLink" {
+            if playerDepth != nil {
+                for prefix in ["Artist ", "Исполнитель "] where label.hasPrefix(prefix) {
+                    let name = String(label.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty && !linkedArtists.contains(name) {
+                        linkedArtists.append(name)
+                        artist = linkedArtists.joined(separator: ", ")
+                    }
+                }
+            }
             if let url, url.scheme == "music-application", url.host == "desktop", url.path == "/album",
                let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
                 .first(where: { $0.name == "albumId" })?.value,
@@ -48,7 +59,7 @@ struct YandexPlayer {
             // When the artist link disappears, the marquee combines both fields.
             let text = lastText.label
             if let divider = text.range(of: " — ") ?? text.range(of: " – ") {
-                artist = String(text[..<divider.lowerBound])
+                if linkedArtists.count < 2 { artist = String(text[..<divider.lowerBound]) }
                 title = String(text[divider.upperBound...])
             } else {
                 title = text
@@ -63,5 +74,52 @@ struct YandexPlayer {
               url.scheme == "https", let host = url.host,
               host == "avatars.yandex.net" || host == "avatars.mds.yandex.net" else { return nil }
         return url
+    }
+}
+
+/// Yandex search may rank the original above the currently playing remix.
+struct YandexTrack {
+    let title: String
+    let artist: String
+    let duration: Double
+    let albumID: String?
+
+    private func normalized(_ text: String) -> String {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    func matchedCover(in results: [[String: Any]]) -> URL? {
+        let expected = normalized(title)
+        guard !expected.isEmpty else { return nil }
+        let performers = Set(artist.components(separatedBy: ", ").map(normalized).filter { !$0.isEmpty })
+        var best: (score: Int, url: URL)?
+        for track in results {
+            let albums = track["albums"] as? [[String: Any]] ?? []
+            if let albumID {
+                if let album = albums.first(where: { ($0["id"] as? NSNumber)?.stringValue == albumID }) {
+                    return YandexPlayer.coverURL(album) ?? YandexPlayer.coverURL(track)
+                }
+                continue
+            }
+            guard let name = track["title"] as? String else { continue }
+            let version = track["version"] as? String ?? ""
+            let full = normalized(name + " " + version)
+            let artists = track["artists"] as? [[String: Any]] ?? []
+            let names = Set(artists.compactMap { ($0["name"] as? String).map(normalized) })
+            let common = performers.intersection(names).count
+            guard performers.isEmpty || common > 0 else { continue }
+            let seconds = ((track["durationMs"] as? NSNumber)?.doubleValue ?? 0) / 1000
+            let timed = duration > 0 && seconds > 0
+            if timed && abs(seconds - duration) > 2 { continue }
+            // The desktop player can show "remix" where the catalog lists "(feat. …)".
+            let base = normalized(name.components(separatedBy: " (feat.").first ?? name)
+            let exact = full == expected
+            guard exact || (timed && common > 0 && !base.isEmpty &&
+                            (expected == base || expected.hasPrefix(base + " "))) else { continue }
+            guard let url = YandexPlayer.coverURL(track) ?? albums.first.flatMap(YandexPlayer.coverURL) else { continue }
+            let score = (timed ? 100 : 0) + (exact ? 10 : 0) + common
+            if score > (best?.score ?? -1) { best = (score, url) }
+        }
+        return best?.url
     }
 }

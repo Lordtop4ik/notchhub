@@ -1,20 +1,30 @@
 # NotchHub
 
-**English** · [Русский](README.ru.md) · [Development releases](https://github.com/Lordtop4ik/notchhub/releases/tag/v1.0.0-dev)
+**English** · [Русский](README.ru.md) · [Releases](https://github.com/Lordtop4ik/notchhub/releases)
 
 NotchHub puts playback controls, a file tray and small widgets at the top of your screen. Hover over the island to expand it. Open **Nook** to control music or **Tray** to keep files handy while you switch apps.
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS | [NotchHub.dmg](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/NotchHub-macOS-dev.dmg) | Apple silicon, macOS 14 or later |
-| Linux | [NotchHub 1.0.5.deb](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/notchhub_1.0.5_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
+| macOS | [1.0.3 · Stable · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.3/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
+| Linux | [1.0.6 · Pre-release · DEB](https://github.com/Lordtop4ik/notchhub/releases/download/linux-v1.0.6/notchhub_1.0.6_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
 
-Both downloads are **pre-release builds**. Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
+Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
+
+## See it on Mac
+
+**Vinyl** · The tonearm lifts as the record changes. The label stays upright while the grooves spin. Choose **Settings → Appearance → Player Style → Vinyl** to switch from the default classic player.
+
+![Changing records in Nook](docs/music.gif)
+
+**Tray** · Drop files onto the highlighted area. New files appear on the right. Select several with ⌘ or ⇧ to copy them or send them via AirDrop.
+
+![Tray highlighting a drop and selecting multiple files](docs/tray.gif)
 
 ## macOS
 
 1. Open the DMG, drag **NotchHub** into **Applications**, then eject the disk image.
-2. Launch NotchHub from Applications. The development build is ad hoc signed and has no Apple notarization. macOS may block the first launch.
+2. Launch NotchHub from Applications. The build is ad hoc signed and has no Apple notarization. macOS may block the first launch.
 3. Choose English (default) or Russian for setup and Settings. **Continue** opens the island even if you skip Accessibility.
 
 | Enable | What it does |
@@ -34,7 +44,7 @@ In **Settings → General**, set independent volume and brightness key steps fro
 
 ### Updates and downloads
 
-Install **1.0.2** from the DMG once if you use an older build. Open **Settings → General → Software Updates** and click **Check Now** or let NotchHub check daily in the background. Daily checks are on by default and can be turned off here. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from this development channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
+Install **1.0.3** from the DMG once if you use an older build. Open **Settings → General → Software Updates** and click **Check Now** or let NotchHub check daily in the background. Daily checks are on by default and can be turned off here. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from the stable channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
 
 Hover over a transfer for speed and downloaded bytes. If the source publishes a reliable total through macOS, the ring shows progress and the details include a percentage and estimated time remaining. For concurrent transfers, each file must have a known total. A pause alone never triggers a completion checkmark.
 
@@ -43,7 +53,7 @@ Hover over a transfer for speed and downloaded bytes. If the source publishes a 
 From the directory containing the downloaded package, run
 
 ```sh
-sudo apt install ./notchhub_1.0.5_all.deb
+sudo apt install ./notchhub_1.0.6_all.deb
 notchhub
 ```
 
@@ -61,7 +71,7 @@ swift test
 ./build_dmg.sh
 ```
 
-For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.0-dev`. Never commit the private key.
+For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.3`. Use a separate `linux-v1.0.6` pre-release for Linux. Never commit the private key.
 
 The Linux package builder uses the Python standard library. Running the desktop app requires PyQt6 and D-Bus.
 
@@ -72,8 +82,8 @@ python3 linux/build_deb.py
 
 Find the build outputs in `dist/`. The combined project lives on `main`, with `dev-macos` and `dev-linux` for platform work.
 
-### Privacy in development builds (macOS 1.0.2 and Linux 1.0.5)
+### Privacy (macOS 1.0.3 and Linux 1.0.6)
 
 Review the three default-on options before the first transmission. Change them independently at the bottom of **Settings → General**. GitHub checks run daily. Linux only announces newer packages. An existing opt-out is respected.
 
-Crash reporting saves the faulting stack, OS, architecture, build and recent technical actions locally. macOS reads the previous process's Apple IPS report on relaunch if available. Linux captures unhandled Python exceptions, excluding native Qt crashes. With public project configuration, reports go to Sentry and PostHog counts launches, setup, feature enables and updates with a random installation ID. No replay, screenshots, track names, file paths, exception text or user content are included in these events. Network providers can see the connection IP. Turning off reporting removes local exports. Turning off analytics clears the ID. No offline retry queue is kept. [Configuration and local diagnosis](Scripts/DIAGNOSTICS.md).
+Crash reporting saves the faulting stack, OS, architecture, build and recent technical actions locally. macOS reads the previous process's Apple IPS report on relaunch if available. Linux captures unhandled Python exceptions, excluding native Qt crashes. In these builds crash reports stay on the device. PostHog EU counts launches, setup, feature enables, Tray additions and updates with a random ID per launch. No replay, screenshots, track names, file paths, exception text or user content are included in these events. Network providers can see the connection IP. Turning off reporting removes local exports. Turning off analytics clears the ID. No offline retry queue is kept. [Configuration and local diagnosis](Scripts/DIAGNOSTICS.md).

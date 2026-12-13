@@ -15,10 +15,10 @@ from .settings_store import xdg_data_dir
 
 FEATURES = ("widget_music", "widget_calendar", "widget_notes", "widget_timer",
             "widget_tasks", "widget_clipboard", "widget_actions", "show_downloads_banner")
-EVENTS = (*FEATURES, "launch", "onboarding_completed", "updated")
+EVENTS = (*FEATURES, "tray_add", "launch", "onboarding_completed", "updated")
 NOTICE = ("Reports store a local Python stack, OS, CPU, build and recent feature events. "
           "When connected, Sentry receives these reports and PostHog receives launches, "
-          "setup, updates and enabled features with a random installation ID. "
+          "setup, updates and feature events with a random ID per launch. "
           "No file paths or content. Change anytime in General.")
 
 
@@ -49,6 +49,12 @@ def newer_version(assets):
         return ".".join(map(str, max(versions)))
 
 
+def linux_release_version(releases):
+    return newer_version([asset for release in releases
+                          if not release.get("draft") and release["tag_name"].startswith("linux-v")
+                          for asset in release["assets"]])
+
+
 class Diagnostics:
     def __init__(self, store, tray):
         from PyQt6.QtNetwork import QNetworkAccessManager
@@ -59,6 +65,7 @@ class Diagnostics:
         config = Path(__file__).with_name("telemetry.json")
         self.config = json.loads(config.read_text()) if config.exists() else {}
         self.pending = set()
+        self.session_id = None
         self.crumbs = deque(maxlen=16)
         self.previous = store.settings.to_dict()
         self.folder = xdg_data_dir() / "reports"
@@ -74,6 +81,7 @@ class Diagnostics:
         s = self.store.settings
         old, self.previous = self.previous, s.to_dict()
         if not s.analytics:
+            self.session_id = None
             for reply in list(self.pending):
                 reply.abort()
         if not s.crashes:
@@ -96,7 +104,7 @@ class Diagnostics:
             return
         s.last_check = time.time()
         self.store.save()
-        url = "https://api.github.com/repos/Lordtop4ik/notchhub/releases/tags/v1.0.0-dev"
+        url = "https://api.github.com/repos/Lordtop4ik/notchhub/releases?per_page=50"
         req = QNetworkRequest(QUrl(url))
         req.setTransferTimeout(10000)
         reply = self.network.get(req)
@@ -106,10 +114,10 @@ class Diagnostics:
             self.checking = None
             try:
                 if self.store.settings.updates:
-                    version = newer_version(json.loads(bytes(reply.readAll()))["assets"])
+                    version = linux_release_version(json.loads(bytes(reply.readAll())))
                     if version:
                         self.tray.showMessage("NotchHub", f"Version {version} is available on GitHub Releases.")
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, AttributeError):
                 pass
             finally:
                 reply.deleteLater()
@@ -125,15 +133,14 @@ class Diagnostics:
             self.crumbs.append(name)
         if not s.analytics or not self.config.get("PostHogKey"):
             return
-        if not s.install_id:
-            s.install_id = uuid.uuid4().hex
-            self.store.save()
+        if not self.session_id:
+            self.session_id = uuid.uuid4().hex
         region = self.config["PostHogRegion"]
         req = QNetworkRequest(QUrl(f"https://{region}.i.posthog.com/i/v0/e/"))
         req.setRawHeader(b"Content-Type", b"application/json")
         req.setTransferTimeout(10000)
         payload = {"api_key": self.config["PostHogKey"], "event": name,
-                   "properties": {"distinct_id": s.install_id, "$process_person_profile": False,
+                   "properties": {"distinct_id": self.session_id, "$process_person_profile": False,
                                   "$geoip_disable": True, "$ip": "0.0.0.0", "version": __version__,
                                   "build": __version__, "platform": "Linux"}}
         reply = self.network.post(req, json.dumps(payload).encode())

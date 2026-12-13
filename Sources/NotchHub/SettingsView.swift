@@ -293,15 +293,23 @@ struct SettingsView: View {
                         colors: [settings.accentTheme.color, settings.accentTheme.color.opacity(0.6)],
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     )
-                    ZStack {
-                        cover
-                        Image(systemName: "music.note")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
+                    Group {
+                        if settings.playerStyle == .vinyl {
+                            VinylArtworkView(artwork: nil, track: "preview", playing: true, visible: true,
+                                              progress: 0.3, accent: settings.accentTheme.color,
+                                              glow: false, diameter: 26)
+                        } else {
+                            ZStack {
+                                cover
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 20, height: 20)
+                            .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
+                            .artworkGlow(cornerRadius: CGFloat(settings.artworkCornerRadius), enabled: settings.ambientGlow) { cover }
+                        }
                     }
-                    .frame(width: 20, height: 20)
-                    .clipShape(RoundedRectangle(cornerRadius: CGFloat(settings.artworkCornerRadius), style: .continuous))
-                    .artworkGlow(cornerRadius: CGFloat(settings.artworkCornerRadius), enabled: settings.ambientGlow) { cover }
                     .padding(.leading, 14)
 
                     Spacer()
@@ -561,6 +569,19 @@ struct SettingsView: View {
                     subtitle: lang.t("Subtle dark frosted-glass blur instead of solid pitch black", "Тёмное матовое стекло вместо сплошного чёрного фона"),
                     isOn: $settings.translucentNotch
                 )
+                Divider()
+                HStack {
+                    Text(lang.t("Player style", "Стиль плеера"))
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Picker("", selection: $settings.playerStyle) {
+                        Text(lang.t("Classic", "Классика")).tag(PlayerStyle.classic)
+                        Text(lang.t("Vinyl", "Винил")).tag(PlayerStyle.vinyl)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 200)
+                }
                 Divider()
                 switchRow(
                     lang.t("Ambient Color Glow", "Фоновое свечение обложки"),

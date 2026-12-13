@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from notchhub.diagnostics import newer_version, report
+from notchhub.diagnostics import linux_release_version, newer_version, report
 from notchhub.settings_store import SettingsStore
 
 
@@ -32,14 +32,21 @@ class DiagnosticsTests(unittest.TestCase):
             s = store.settings
             self.assertTrue(s.updates and s.analytics and s.crashes)
             s.analytics = s.crashes = s.updates = False
-            s.install_id = "old"
+            self.assertNotIn("install_id", s.to_dict())
             store.save()
             store = SettingsStore(Path(tmp))
             self.assertFalse(store.settings.updates)
             store.reset()
             self.assertFalse(store.settings.analytics)
             self.assertFalse(store.settings.crashes)
-            self.assertFalse(store.settings.install_id)
+            self.assertFalse(store.settings.updates)
+
+    def test_linux_channel_includes_prerelease_and_ignores_dev(self):
+        releases = [{"tag_name": tag, "prerelease": True, "draft": draft,
+                     "assets": [{"name": f"notchhub_{n}.0.0_all.deb"}]}
+                    for tag, n, draft in [("linux-v4.0.0", 4, False), ("v1.0.0-dev", 9, False),
+                                          ("linux-v5.0.0", 5, True), ("v6.0.0", 6, False)]]
+        self.assertEqual(linux_release_version(releases), "4.0.0")
 
     def test_only_newer_linux_packages(self):
         self.assertIsNone(newer_version([{"name":"notchhub_0.0.1_all.deb"}, {"name":"mac.dmg"}]))

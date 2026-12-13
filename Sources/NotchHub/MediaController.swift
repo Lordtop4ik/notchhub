@@ -50,6 +50,11 @@ final class MediaController {
         didSet { if artwork == nil { yandexCover = CoverSequence() } }
     }
     private var yandexCover = CoverSequence()
+    private(set) var vinylSkip: VinylSkip?
+    var vinylTrack: String {
+        if waitsForCover { return "\(activeBundleID)|\(artworkFlipToken)" }
+        return "\(activeBundleID)|\(title)|\(artist)"
+    }
     var artworkFlipToken: Int { waitsForCover ? yandexCover.token : trackChangeToken }
 
     private func acceptCover(_ image: NSImage, key: String) {
@@ -267,7 +272,9 @@ final class MediaController {
         }
 
         let sameClient = (activeBundleID == bid)
-        let sameTrack = sameClient && (title == snap.title)
+        let sameTrack = sameClient && title == snap.title
+            && (resolvedSource != .spotify || snap.artist.isEmpty || artist == snap.artist)
+            && (resolvedSource != .spotify || snap.album.isEmpty || album == snap.album)
         let clientChanged = !sameClient
         let trackChanged = !sameTrack
 
@@ -319,8 +326,31 @@ final class MediaController {
             }
         }
 
+        if resolvedSource == .spotify, trackChanged,
+           snap.artworkData?.isEmpty != false || snap.artist.isEmpty || snap.album.isEmpty || snap.duration <= 0 {
+            // Fill gaps only. MediaRemote remains authoritative for playback and position.
+            let expectedTitle = snap.title
+            Task.detached(priority: .utility) { [weak self] in
+                guard let info = Self.querySpotify(), info.title == expectedTitle else { return }
+                await MainActor.run {
+                    guard let self, self.isMediaRemoteActive, self.source == .spotify,
+                          self.title == info.title,
+                          self.artist == info.artist || self.artist == self.activeAppName,
+                          self.album.isEmpty || self.album == info.album else { return }
+                    if self.album.isEmpty { self.album = info.album }
+                    if self.artist == self.activeAppName && !info.artist.isEmpty { self.artist = info.artist }
+                    if self.duration <= 0 { self.duration = info.duration }
+                    if self.lastArtworkDataHash == 0, let url = info.artworkURL {
+                        self.lastArtworkURLString = url
+                        self.fetchArtwork(from: url)
+                    }
+                }
+            }
+        }
+
         if bid == Self.yandexID, snap.artworkData?.isEmpty != false, !snap.title.isEmpty {
-            lookupMultiProviderArtwork(query: "\(snap.artist) \(snap.title)", preferYandexAPI: true,
+            lookupMultiProviderArtwork(query: "\(snap.artist) \(snap.title)", yandex: YandexTrack(title: snap.title, artist: snap.artist,
+                                                           duration: snap.duration, albumID: nil),
                                        fallbackIcon: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid)
                                            .map { NSWorkspace.shared.icon(forFile: $0.path) })
         }
@@ -612,6 +642,8 @@ final class MediaController {
             } else if keyCode == 17 || keyCode == 18 || keyCode == 19 || keyCode == 20 {
                 Task { @MainActor in
                     guard let self else { return }
+                    self.vinylSkip = VinylSkip(direction: keyCode == 17 || keyCode == 19 ? .forward : .backward,
+                                                fromTrack: self.vinylTrack)
                     NotchLogger.log("Media", "hardware key \(keyCode == 17 || keyCode == 19 ? "NEXT" : "PREV") pressed")
                     self.scheduleFastMetadataRefreshes()
                 }
@@ -752,10 +784,10 @@ final class MediaController {
                 let preferYandex = bundleID.localizedCaseInsensitiveContains("yandex")
                 lookupMultiProviderArtwork(
                     query: query,
-                    preferYandexAPI: preferYandex,
+                    yandex: preferYandex ? YandexTrack(title: axInfo.title, artist: axInfo.artist,
+                                                       duration: axInfo.duration, albumID: axInfo.albumID) : nil,
                     fallbackIcon: appIcon,
-                    clearCurrentArtworkOnStart: trackChanged && !preferYandex,
-                    albumID: axInfo.albumID
+                    clearCurrentArtworkOnStart: trackChanged && !preferYandex
                 )
             } else if lastArtworkLookupKey == nil, self.artwork == nil, let appIcon {
                 self.artwork = appIcon
@@ -1044,17 +1076,18 @@ final class MediaController {
 
     private func lookupMultiProviderArtwork(
         query: String,
-        preferYandexAPI: Bool,
+        yandex: YandexTrack? = nil,
         fallbackIcon: NSImage? = nil,
-        clearCurrentArtworkOnStart: Bool = false,
-        albumID: String? = nil
+        clearCurrentArtworkOnStart: Bool = false
     ) {
+        let albumID = yandex?.albumID
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty || albumID != nil else { return }
         // A redraw can briefly hide the title. Do not cancel or replay the same album.
         if query.isEmpty, let albumID, lastArtworkLookupKey?.hasPrefix("album:\(albumID) ") == true,
            artworkRetryAfter == nil { return }
-        let key = albumID.map { "album:\($0) " + query } ?? query
+        let key = albumID.map { "album:\($0) " + query }
+            ?? yandex.map { "yandex:\($0.duration.rounded()) " + query } ?? query
         if key == lastArtworkLookupKey {
             guard let retry = artworkRetryAfter, Date() >= retry else { return }
         }
@@ -1072,7 +1105,8 @@ final class MediaController {
         }
 
         artworkLookupTask = Task { [weak self] in
-            var providers = preferYandexAPI ? ["yandex", "itunes", "deezer"] : ["itunes", "deezer"]
+            // Unverified first hits from other catalogs can be different releases.
+            var providers = yandex != nil ? ["yandex"] : ["itunes", "deezer"]
             if query.isEmpty { providers.removeAll() }
             if albumID != nil { providers.insert("album", at: 0) }
             for provider in providers {
@@ -1082,7 +1116,9 @@ final class MediaController {
                 case "album":
                     guard let albumID else { continue }
                     candidate = await Self.fetchYandexAlbumCover(albumID)
-                case "yandex": candidate = await Self.fetchYandexMusicArtworkURL(query: query)
+                case "yandex":
+                    guard let yandex else { continue }
+                    candidate = await Self.fetchYandexMusicArtworkURL(query: query, track: yandex)
                 case "itunes": candidate = await Self.fetchITunesArtworkURL(query: query)
                 default: candidate = await Self.fetchDeezerArtworkURL(query: query)
                 }
@@ -1097,8 +1133,8 @@ final class MediaController {
                 return
             }
             guard !Task.isCancelled, self?.lastArtworkLookupKey == key else { return }
-            if preferYandexAPI { self?.artwork = fallbackIcon }
-            self?.artworkRetryAfter = Date().addingTimeInterval(preferYandexAPI ? 8 : 30)
+            if yandex != nil { self?.artwork = fallbackIcon }
+            self?.artworkRetryAfter = Date().addingTimeInterval(yandex != nil ? 8 : 30)
             NotchLogger.log("Artwork", "no cover available, waiting before retry")
         }
     }
@@ -1111,7 +1147,7 @@ final class MediaController {
         return YandexPlayer.coverURL(album)?.absoluteString
     }
 
-    private nonisolated static func fetchYandexMusicArtworkURL(query: String) async -> String? {
+    private nonisolated static func fetchYandexMusicArtworkURL(query: String, track: YandexTrack) async -> String? {
         var comps = URLComponents(string: "https://api.music.yandex.net/search")
         comps?.queryItems = [
             URLQueryItem(name: "type", value: "track"),
@@ -1123,15 +1159,8 @@ final class MediaController {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = json["result"] as? [String: Any],
               let tracks = result["tracks"] as? [String: Any],
-              let results = tracks["results"] as? [[String: Any]],
-              let first = results.first,
-              let coverUri = (first["coverUri"] as? String)
-                ?? ((first["albums"] as? [[String: Any]])?.first?["coverUri"] as? String),
-              !coverUri.isEmpty else {
-            return nil
-        }
-        let sized = coverUri.replacingOccurrences(of: "%%", with: "400x400")
-        return sized.hasPrefix("http") ? sized : "https://\(sized)"
+              let results = tracks["results"] as? [[String: Any]] else { return nil }
+        return track.matchedCover(in: results)?.absoluteString
     }
 
     private nonisolated static func fetchITunesArtworkURL(query: String) async -> String? {
@@ -1177,7 +1206,6 @@ final class MediaController {
     ) {
         lookupMultiProviderArtwork(
             query: query,
-            preferYandexAPI: false,
             fallbackIcon: fallbackIcon,
             clearCurrentArtworkOnStart: clearCurrentArtworkOnStart
         )
@@ -1261,6 +1289,8 @@ final class MediaController {
             }
             return
         }
+        let changed = self.source != source || name != title
+            || (artist != nil && artist != self.artist) || (album != nil && album != self.album)
         self.source = source
         activeBundleID = source == .music ? "com.apple.Music" : "com.spotify.client"
         activeAppName = source.rawValue
@@ -1271,7 +1301,11 @@ final class MediaController {
             self.artist = artist ?? ""
             self.album = album ?? ""
             self.hasActiveTrack = true
-            if previousTitle != name {
+            if changed {
+                if source == .spotify {
+                    artwork = nil
+                    lastArtworkURLString = nil
+                }
                 if isPlaying { notifyTrackChangedIfNeeded(previousTitle: previousTitle, newTitle: name) }
                 self.position = 0
                 lastPlayerPosition = nil
@@ -1337,6 +1371,11 @@ final class MediaController {
         activeBundleID = source == .music ? "com.apple.Music" : "com.spotify.client"
         activeAppName = source.rawValue
         let prevTitle = self.title
+        let changed = self.source != source || title != info.title || artist != info.artist || album != info.album
+        if changed && source == .spotify {
+            artwork = nil
+            lastArtworkURLString = nil
+        }
         self.source = source
         self.title = info.title
         self.artist = info.artist
@@ -1345,7 +1384,7 @@ final class MediaController {
         notifyTrackChangedIfNeeded(previousTitle: prevTitle, newTitle: info.title)
         setPlayingState(info.isPlaying)
         self.duration = info.duration
-        syncPosition(info.position, reset: prevTitle != info.title)
+        syncPosition(info.position, reset: changed)
 
         if let urlStr = info.artworkURL, !urlStr.isEmpty {
             if urlStr != lastArtworkURLString {
@@ -1505,6 +1544,7 @@ final class MediaController {
     }
 
     func nextTrack() {
+        vinylSkip = VinylSkip(direction: .forward, fromTrack: vinylTrack)
         if controlYandex(.next) { return }
         if source == .music || source == .spotify {
             runAppleScript("tell application \"\(source.rawValue)\" to next track")
@@ -1523,6 +1563,7 @@ final class MediaController {
     }
 
     func previousTrack() {
+        vinylSkip = VinylSkip(direction: .backward, fromTrack: vinylTrack)
         if controlYandex(.previous) { return }
         if source == .music || source == .spotify {
             runAppleScript("tell application \"\(source.rawValue)\" to previous track")
@@ -2399,7 +2440,7 @@ final class MediaController {
         return nil
     }
 
-    private struct TrackSnapshot: Sendable {
+    struct TrackSnapshot: Sendable {
         let title: String
         let artist: String
         let album: String
@@ -2470,7 +2511,7 @@ final class MediaController {
         }
     }
 
-    private nonisolated static func parseSnapshot(_ output: String?) -> TrackSnapshot? {
+    nonisolated static func parseSnapshot(_ output: String?) -> TrackSnapshot? {
         guard let output else { return nil }
         let parts = output.components(separatedBy: "|||")
         guard parts.count >= 6 else { return nil }

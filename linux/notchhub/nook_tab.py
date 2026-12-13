@@ -232,6 +232,8 @@ class NookTabWidget(QWidget):
 
     def update_media(self, state: MediaState) -> None:
         self._playing = state.active and state.playing
+        self._track_title.setToolTip(state.title)
+        self._track_artist.setToolTip(" · ".join(filter(None, (state.artist, state.album))))
         if state.active:
             title = state.title if len(state.title) <= 24 else state.title[:23] + "…"
             artist = state.artist if len(state.artist) <= 26 else state.artist[:25] + "…"

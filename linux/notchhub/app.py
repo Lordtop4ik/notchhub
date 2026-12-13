@@ -79,7 +79,7 @@ def main() -> int:
         diagnostics.event("updated")
     store.settings.last_version = __version__
     store.save()
-    window = NotchWindow(store)
+    window = NotchWindow(store, diagnostics)
     window.show()
 
     # System tray menu (Ubuntu GNOME AppIndicator)

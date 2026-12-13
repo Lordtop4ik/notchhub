@@ -3,15 +3,22 @@ import SwiftUI
 
 enum AppEvent: String, CaseIterable {
     case launch, updated, onboarding_completed, update_check, settings_opened
+    case tray_add, vinyl_enabled
     case media, mirror, calendar, notes, timer, tasks, clipboard, shortcuts, downloads
 }
 
 @MainActor
 final class Diagnostics {
     static let shared = Diagnostics()
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private var sessionID = UUID().uuidString
+
+    init(defaults: UserDefaults = .standard, config: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
+        self.defaults = defaults
+        self.config = config
+    }
     private let folder = URL.applicationSupportDirectory.appending(path: "NotchHub/Reports")
-    private let config = Bundle.main.infoDictionary ?? [:]
+    private let config: [String: Any]
     private var started = false
     private var tasks: [Bool: [UUID: URLSessionDataTask]] = [:]
     private let session = URLSession(configuration: .ephemeral)
@@ -48,6 +55,7 @@ final class Diagnostics {
             set(accept && checks[2].state == .on, crash: false)
             defaults.set(true, forKey: "nh.reviewedPrivacy")
         }
+        defaults.removeObject(forKey: "nh.installID")
         started = true
         if enabled("nh.crashes") {
             importPreviousCrash()
@@ -60,8 +68,8 @@ final class Diagnostics {
     }
 
     static func notice(_ lang: AppLanguage) -> String {
-        lang.t("Crash reports save a local stack, OS, CPU, build and recent feature events. When connected, Sentry receives these reports and PostHog receives launches, setup, updates and feature events with a random installation ID. No file paths or content. Change anytime in General.",
-               "Отчёты сохраняют локально стек, ОС, процессор, сборку и недавние события функций. При подключении Sentry получает эти отчёты, а PostHog — запуски, настройку, обновления и события функций со случайным ID установки. Без путей и содержимого файлов. Выбор можно изменить в «Основных».")
+        lang.t("Crash reports save a local stack, OS, CPU, build and recent feature events. When connected, Sentry receives these reports and PostHog receives launches, setup, updates and feature events with a random ID per launch. No file paths or content. Change anytime in General.",
+               "Отчёты сохраняют локально стек, ОС, процессор, сборку и недавние события функций. При подключении Sentry получает эти отчёты, а PostHog — запуски, настройку, обновления и события функций со случайным ID на один запуск. Без путей и содержимого файлов. Выбор можно изменить в «Основных».")
     }
 
     private func beginSession() {
@@ -81,7 +89,7 @@ final class Diagnostics {
             for key in ["nh.crashStart", "nh.crashPID", "nh.crumbs"] { defaults.removeObject(forKey: key) }
             try? FileManager.default.removeItem(at: folder)
         } else {
-            defaults.removeObject(forKey: "nh.installID")
+            sessionID = UUID().uuidString
         }
     }
 
@@ -92,20 +100,21 @@ final class Diagnostics {
             crumbs.append(event.rawValue)
             defaults.set(Array(crumbs.suffix(16)), forKey: "nh.crumbs")
         }
+        guard let data = analyticsPayload(event) else { return }
+        let region = config["PostHogRegion"] as? String == "us" ? "us" : "eu"
+        send("https://\(region).i.posthog.com/i/v0/e/", data, crash: false)
+    }
+
+    func analyticsPayload(_ event: AppEvent) -> Data? {
         guard enabled("nh.analytics"), let key = config["PostHogKey"] as? String,
-              key.hasPrefix("phc_") else { return }
-        let id = defaults.string(forKey: "nh.installID") ?? UUID().uuidString
-        defaults.set(id, forKey: "nh.installID")
-        let properties: [String: Any] = ["distinct_id": id, "$process_person_profile": false,
+              key.hasPrefix("phc_") else { return nil }
+        let properties: [String: Any] = ["distinct_id": sessionID, "$process_person_profile": false,
             "$geoip_disable": true, "$ip": "0.0.0.0", "platform": "macOS",
             "version": config["CFBundleShortVersionString"] as? String ?? "",
             "build": config["CFBundleVersion"] as? String ?? ""]
-        let region = config["PostHogRegion"] as? String == "us" ? "us" : "eu"
-        if let data = try? JSONSerialization.data(withJSONObject: [
+        return try? JSONSerialization.data(withJSONObject: [
             "api_key": key, "event": event.rawValue, "properties": properties
-        ]) {
-            send("https://\(region).i.posthog.com/i/v0/e/", data, crash: false)
-        }
+        ])
     }
 
     private func send(_ address: String, _ body: Data, crash: Bool) {

@@ -93,7 +93,12 @@ struct NookTabView: View {
                     media.openPlayerApp()
                 } label: {
                     Group {
-                        if media.waitsForCover, let art = media.artwork {
+                        if settings.playerStyle == .vinyl {
+                            VinylArtworkView(artwork: media.artwork, track: media.vinylTrack, skip: media.vinylSkip,
+                                              playing: media.isPlaying, visible: isNotchExpanded,
+                                              progress: media.progress, accent: glowColor,
+                                              glow: settings.ambientGlow, diameter: 72)
+                        } else if media.waitsForCover, let art = media.artwork {
                             CoinFlipArtworkView(artwork: art, trackChangeToken: media.artworkFlipToken,
                                                 isYouTube: false, accentColor: glowColor, cornerRadius: 13,
                                                 glowEnabled: settings.ambientGlow && media.isPlaying && isNotchExpanded)
@@ -129,7 +134,8 @@ struct NookTabView: View {
                                          enabled: settings.ambientGlow && media.isPlaying && isNotchExpanded)
                         }
                     }
-                    .frame(width: 64, height: 64)
+                    .frame(width: settings.playerStyle == .vinyl ? 88 : 64,
+                           height: settings.playerStyle == .vinyl ? 74 : 64)
                     .overlay(alignment: .bottomTrailing) {
                         if media.source != .none {
                             mediaSourceBadge

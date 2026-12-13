@@ -244,6 +244,7 @@ class TrayFileItem:
     path: str
     size_bytes: int
     added_at: float
+    source: str = ""
 
     @property
     def is_image(self) -> bool:
@@ -278,7 +279,9 @@ class FileTrayManager:
                     for entry in raw:
                         if not isinstance(entry, dict):
                             continue
-                        p = Path(str(entry.get("path", "")))
+                        if not entry.get("path"):
+                            continue
+                        p = Path(str(entry["path"]))
                         if p.exists():
                             items.append(
                                 TrayFileItem(
@@ -287,11 +290,12 @@ class FileTrayManager:
                                     path=str(p),
                                     size_bytes=self._calc_size(p),
                                     added_at=float(entry.get("added_at", time.time())),
+                                    source=str(entry.get("source", "")),
                                 )
                             )
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
-        return items
+        return sorted(items, key=lambda item: item.added_at)
 
     def _save(self) -> None:
         tmp = self._index_path.with_suffix(".tmp")
@@ -325,22 +329,44 @@ class FileTrayManager:
             src = Path(raw).expanduser()
             if not src.exists():
                 continue
-            # Avoid duplicating a file already living inside our storage dir
             try:
-                src.resolve().relative_to(self.storage_dir.resolve())
-                already = next((i for i in self.items if Path(i.path).resolve() == src.resolve()), None)
-                if already:
+                source = src.resolve()
+                storage = self.storage_dir.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if source == storage or source in storage.parents:
+                continue  # Never copy a directory into itself.
+            existing = next((i for i in reversed(self.items)
+                             if i.path == str(source) or i.source == str(source)), None)
+            if existing and Path(existing.path).exists():
+                copy = Path(existing.path)
+                try:
+                    original_stat, copy_stat = src.stat(), copy.stat()
+                except OSError:
                     continue
-            except ValueError:
-                pass
+                if copy == source or (
+                    src.is_file() and copy.is_file()
+                    and original_stat.st_mtime_ns == copy_stat.st_mtime_ns
+                    and original_stat.st_size == copy_stat.st_size
+                ):
+                    self.items.remove(existing)
+                    existing.added_at = time.time()
+                    self.items.append(existing)
+                    added.append(existing)
+                    continue
+            if storage in source.parents:
+                continue
 
             item_id = str(uuid.uuid4())[:8]
             dest_dir = self.storage_dir / item_id
-            dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / src.name
             try:
+                dest_dir.mkdir(parents=True)
+            except OSError:
+                continue
+            try:
                 if src.is_dir():
-                    shutil.copytree(src, dest)
+                    shutil.copytree(src, dest, symlinks=True)
                 else:
                     shutil.copy2(src, dest)
             except OSError:
@@ -353,8 +379,9 @@ class FileTrayManager:
                 path=str(dest),
                 size_bytes=self._calc_size(dest),
                 added_at=time.time(),
+                source=str(source),
             )
-            self.items.insert(0, item)
+            self.items.append(item)
             added.append(item)
 
         if added:
@@ -369,9 +396,9 @@ class FileTrayManager:
                 # Remove its per-item container directory if inside storage_dir
                 try:
                     parent = p.parent
-                    parent.resolve().relative_to(self.storage_dir.resolve())
-                    shutil.rmtree(parent, ignore_errors=True)
-                except ValueError:
+                    if parent.name == item.id and parent.resolve().parent == self.storage_dir.resolve():
+                        shutil.rmtree(parent, ignore_errors=True)
+                except (OSError, RuntimeError):
                     pass
             else:
                 remaining.append(item)

@@ -11,12 +11,13 @@ key=$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$plist")
 }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp dist/NotchHub-macOS-dev.dmg "$work/"
+release=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
+cp dist/NotchHub-macOS.dmg "$work/"
 "$bin/generate_appcast" --account "$account" --download-url-prefix \
-    'https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.0-dev/' "$work"
+    "https://github.com/Lordtop4ik/notchhub/releases/download/v${release}/" "$work"
 "$bin/sign_update" --account "$account" --verify "$work/appcast.xml"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")
 [[ "$(xmllint --xpath 'string(//item/*[local-name()="version"])' "$work/appcast.xml")" == "$version" ]]
 signature=$(xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$work/appcast.xml")
-"$bin/sign_update" --account "$account" --verify "$work/NotchHub-macOS-dev.dmg" "$signature"
+"$bin/sign_update" --account "$account" --verify "$work/NotchHub-macOS.dmg" "$signature"
 mv "$work/appcast.xml" dist/appcast.xml

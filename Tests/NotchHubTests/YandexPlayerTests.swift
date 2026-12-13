@@ -48,3 +48,35 @@ import Testing
     #expect(player.title == "Skibidi")
     #expect(player.albumID == "5826496")
 }
+
+@Test func playerCollectsAllArtistsInsidePlaybackBar() {
+    var player = YandexPlayer()
+    player.visit(role: "AXGroup", label: "Player", depth: 7)
+    for name in ["nicebeatzprod.", "Badda Boo", "Badda Boo"] {
+        player.visit(role: "AXLink", label: "Artist " + name, depth: 9)
+    }
+    player.visit(role: "AXStaticText", label: "улетаю Badda Boo remix", depth: 10)
+    player.visit(role: "AXSlider", label: "Seek", depth: 10, timeline: true)
+    player.visit(role: "AXLink", label: "Artist Sidebar", depth: 7)
+    #expect(player.artist == "nicebeatzprod., Badda Boo")
+    #expect(player.title == "улетаю Badda Boo remix")
+}
+
+@Test func yandexRemixMatchesDurationAndCreditsInsteadOfFirstHit() {
+    let original: [String: Any] = [
+        "title": "Улетаю", "artists": [["name": "Badda Boo"]], "durationMs": 189570,
+        "coverUri": "avatars.yandex.net/original/%%"
+    ]
+    let remix: [String: Any] = [
+        "title": "улетаю (feat. Badda Boo)", "durationMs": 137280,
+        "artists": [["name": "nicebeatzprod."], ["name": "Badda Boo"]],
+        "albums": [["id": 29876230, "coverUri": "avatars.yandex.net/remix/%%"]]
+    ]
+    let track = YandexTrack(title: "улетаю Badda Boo remix", artist: "Badda Boo", duration: 137, albumID: nil)
+    #expect(track.matchedCover(in: [original, remix])?.path == "/remix/400x400")
+    #expect(track.matchedCover(in: [original]) == nil)
+    let other = YandexTrack(title: track.title, artist: "Other", duration: 137, albumID: nil)
+    #expect(other.matchedCover(in: [remix]) == nil)
+    let album = YandexTrack(title: track.title, artist: "", duration: 0, albumID: "29876230")
+    #expect(album.matchedCover(in: [original, remix])?.path == "/remix/400x400")
+}

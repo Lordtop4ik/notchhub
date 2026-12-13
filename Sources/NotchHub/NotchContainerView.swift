@@ -171,6 +171,8 @@ struct NotchContainerView: View {
         }
     }
 
+    private var vinylSize: CGFloat { min(26, state.closedHeight - 8) }
+
     private var musicAccentColor: Color {
         switch media.source {
         case .spotify: return .green
@@ -223,7 +225,8 @@ struct NotchContainerView: View {
                                     tray: tray,
                                     accent: settings.accentTheme.color,
                                     isDraggingOver: $state.isDraggingOver,
-                                    isDraggingOut: $state.isDraggingOut
+                                    isDraggingOut: $state.isDraggingOut,
+                                    isExpanded: state.isExpanded
                                 )
                             }
                             .padding(.horizontal, 43)
@@ -391,14 +394,21 @@ struct NotchContainerView: View {
                 media.togglePlayPause()
             } label: {
                 ZStack {
-                    CoinFlipArtworkView(
-                        artwork: media.artwork,
-                        trackChangeToken: media.artworkFlipToken,
-                        isYouTube: media.source == .youtube,
-                        accentColor: musicAccentColor,
-                        cornerRadius: CGFloat(settings.artworkCornerRadius),
-                        glowEnabled: settings.ambientGlow && media.isPlaying && !state.isExpanded
-                    )
+                    if settings.playerStyle == .vinyl {
+                        VinylArtworkView(artwork: media.artwork, track: media.vinylTrack, skip: media.vinylSkip,
+                                          playing: media.isPlaying, visible: !state.isExpanded,
+                                          progress: media.progress, accent: musicAccentColor,
+                                          glow: settings.ambientGlow, diameter: vinylSize)
+                    } else {
+                        CoinFlipArtworkView(
+                            artwork: media.artwork,
+                            trackChangeToken: media.artworkFlipToken,
+                            isYouTube: media.source == .youtube,
+                            accentColor: musicAccentColor,
+                            cornerRadius: CGFloat(settings.artworkCornerRadius),
+                            glowEnabled: settings.ambientGlow && media.isPlaying && !state.isExpanded
+                        )
+                    }
 
                     if state.isHoveringLeftArtwork {
                         Color.black.opacity(0.6)
@@ -414,8 +424,9 @@ struct NotchContainerView: View {
                             .foregroundStyle(.white.opacity(0.9))
                     }
                 }
-                .frame(width: 20, height: 20)
-                .scaleEffect(state.isHoveringLeftArtwork ? 1.1 : 1.0)
+                .frame(width: settings.playerStyle == .vinyl ? vinylSize * 90 / 74 : 20,
+                       height: settings.playerStyle == .vinyl ? vinylSize : 20)
+                .scaleEffect(state.isHoveringLeftArtwork && settings.playerStyle != .vinyl ? 1.1 : 1.0)
                 .animation(.easeOut(duration: 0.14), value: state.isHoveringLeftArtwork)
             }
             .buttonStyle(.plain)
@@ -519,15 +530,20 @@ struct NotchContainerView: View {
 
     private var dualZoneDropPopup: some View {
         let airDrop = state.hoveredDropZone == .airdrop
+        let trayTarget = state.hoveredDropZone == .tray
+        let accent = settings.accentTheme.color
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 9) {
-                Image(systemName: "tray.fill").font(.system(size: 20))
+                Image(systemName: trayTarget ? "tray.and.arrow.down.fill" : "tray.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(trayTarget ? accent : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
                 Text("Files Tray")
             }
-            .foregroundStyle(settings.translucentNotch ? Color.white.opacity(0.85) : Color(white: 0.51))
+            .foregroundStyle(trayTarget ? .white : settings.translucentNotch ? Color.white.opacity(0.85) : Color(white: 0.51))
             .padding(.leading, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background(TrayOutline())
+            .background(TrayOutline(accent: accent, targeted: trayTarget))
 
             VStack(alignment: .leading, spacing: 9) {
                 AirDropIconView(color: Color(red: 0.10, green: 0.50, blue: 1))
@@ -552,6 +568,12 @@ struct NotchContainerView: View {
             if settings.enableNookTab { headerTabButton(.nook) }
             headerTabButton(.tray)
             Spacer(minLength: 8)
+            if activeTab == .tray {
+                // Reserve the camera cutout, outer inset, settings and optional pin.
+                let wing = (effectiveExpandedWidth - state.closedWidth) / 2
+                TrayHeaderActions(tray: tray, accent: settings.accentTheme.color)
+                    .frame(width: max(0, wing - 43 - 30 - 6 - (state.isPinned ? 24 : 0)), alignment: .trailing)
+            }
             if activeTab == .nook || state.isPinned {
                 Button { state.isPinned.toggle() } label: {
                     Image(systemName: state.isPinned ? "lock.fill" : "lock.open")

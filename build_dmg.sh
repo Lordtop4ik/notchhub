@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app="$PWD/dist/NotchHub.app"
 codesign --verify --deep --strict "$app"
-volume="NotchHub Installer"
+release=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$app/Contents/Info.plist")
+volume="NotchHub $release Installer"
 mount="/Volumes/$volume"
 [[ ! -e "$mount" ]] || { echo "Eject $volume before building." >&2; exit 1; }
 work=$(mktemp -d)
@@ -63,4 +64,4 @@ diskutil eject "$mount" >/dev/null
 attached=
 hdiutil convert "$work/install.dmg" -format UDZO -o "$work/NotchHub.dmg" -quiet
 hdiutil verify -quiet "$work/NotchHub.dmg"
-mv "$work/NotchHub.dmg" dist/NotchHub-macOS-dev.dmg
+mv "$work/NotchHub.dmg" dist/NotchHub-macOS.dmg

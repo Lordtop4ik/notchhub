@@ -36,7 +36,6 @@ class NotchSettings:
     reviewed: bool = False
     last_check: float = 0
     last_version: str = ""
-    install_id: str = ""
     hover_to_open: bool = True
     hover_open_delay_ms: int = 160
     auto_open_tray_on_files: bool = True
@@ -87,8 +86,6 @@ class SettingsStore:
         return NotchSettings()
 
     def save(self) -> None:
-        if not self.settings.analytics:
-            self.settings.install_id = ""
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(self.settings.to_dict(), indent=2, ensure_ascii=False),
@@ -101,8 +98,8 @@ class SettingsStore:
 
     def reset(self) -> None:
         old = self.settings
-        self.settings = NotchSettings(crashes=old.crashes, analytics=old.analytics, reviewed=old.reviewed,
-                                      last_version=old.last_version, install_id=old.install_id)
+        self.settings = NotchSettings(updates=old.updates, crashes=old.crashes, analytics=old.analytics, reviewed=old.reviewed,
+                                      last_version=old.last_version)
         self.save()
 
     def _sync_autostart(self) -> None:

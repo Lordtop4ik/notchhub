@@ -17,3 +17,24 @@ Rebuild with `./build_app.sh` and `python3 linux/build_deb.py`. With empty value
 ## Telegram
 
 If Sentry allows custom integration alert actions, deploy worker/alerts.mjs as a Cloudflare module Worker. Bind a KV namespace as ALERTS. Set SENTRY_ORG to the organization slug. Create a bot via @BotFather and start a private chat with it. Set BOT_TOKEN and CHAT_ID as Worker secrets. Create an internal integration with the Worker URL as webhook, enable alert actions and store the integration client secret as SENTRY_SECRET in the Worker. Set up issue rules named exactly `NotchHub new`, `NotchHub regression` and `NotchHub spike` for new issues, resolved issues returning and an occurrence threshold respectively. Select the integration as the action. Test with a synthetic issue. Only the category and issue link are sent. KV suppresses repeats for 15 minutes on a best-effort basis. Run `node --test worker/alerts.test.mjs` for the offline signature and duplicate checks.
+
+## Release checks and dashboard
+
+Use [PostHog EU](https://eu.posthog.com/) with a dedicated NotchHub project. Copy its public project token into `PostHogKey`. In [Sentry](https://sentry.io/) create two projects, macOS and Python, and copy their public DSNs into `macDSN` and `linuxDSN`. Keep paid usage disabled. Use `REQUIRE_TELEMETRY=1 ./build_app.sh` and `REQUIRE_TELEMETRY=1 python3 linux/build_deb.py` to reject missing intake settings. This checks format only. Verify a launch and synthetic crash in private test builds before distribution, then verify both opt-outs.
+
+For a 30-day PostHog dashboard, chart daily launch totals by platform, onboarding completions and updates by version, and Tray additions by day. Track vinyl enablement separately on macOS. Compare crash issues by release in Sentry. Session IDs rotate on every launch and after opt-out. Counts measure events, not unique people or retained installations. A Tray addition counts a batch, and enabling a feature does not imply continued use.
+
+For a shared analysis, export only the aggregate results of this SQL query as CSV. Keep raw events, API credentials and individual session IDs private.
+
+```sql
+SELECT toDate(timestamp) AS day, properties.platform AS platform,
+       properties.version AS version, properties.build AS build,
+       event, count() AS total
+FROM events
+WHERE timestamp >= now() - INTERVAL 30 DAY
+  AND properties.platform IN ('macOS', 'Linux')
+  AND event IN ('launch', 'onboarding_completed', 'updated', 'tray_add',
+                'vinyl_enabled', 'settings_opened', 'update_check')
+GROUP BY day, platform, version, build, event
+ORDER BY day, platform, version, build, event
+```

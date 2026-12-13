@@ -1,5 +1,6 @@
 """Only public ingestion parameters may enter either application bundle."""
 import json
+import os
 import plistlib
 import re
 import sys
@@ -20,6 +21,12 @@ def public_config(platform):
             if not re.fullmatch(pattern, value):
                 raise ValueError(f"Invalid public {key}")
             result[key] = value
+    missing = {"SentryDSN", "PostHogKey", "PostHogRegion"} - result.keys()
+    if missing:
+        message = f"{platform} telemetry missing: {', '.join(sorted(missing))}"
+        if os.environ.get("REQUIRE_TELEMETRY") == "1":
+            raise ValueError(message)
+        print(f"Warning: {message}", file=sys.stderr)
     return result
 
 

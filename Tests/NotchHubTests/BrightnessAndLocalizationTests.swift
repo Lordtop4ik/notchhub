@@ -88,12 +88,16 @@ struct BrightnessAndLocalizationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SettingsStore(defaults: defaults)
         #expect(!store.translucentNotch && !store.ambientGlow)
+        #expect(store.playerStyle == .classic)
+        store.playerStyle = .vinyl
         store.translucentNotch = true
         store.ambientGlow = true
         let restored = SettingsStore(defaults: defaults)
         #expect(restored.translucentNotch && restored.ambientGlow)
+        #expect(restored.playerStyle == .vinyl)
         restored.resetAllSettings()
         #expect(!restored.translucentNotch && !restored.ambientGlow)
+        #expect(restored.playerStyle == .classic)
     }
 
     @MainActor

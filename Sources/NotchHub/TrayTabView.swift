@@ -3,9 +3,89 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TrayOutline: View {
+    let accent: Color
+    let targeted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        RoundedRectangle(cornerRadius: 30, style: .continuous)
-            .stroke(Color(white: 0.095), style: StrokeStyle(lineWidth: 2.8, lineCap: .round, dash: [6, 12]))
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        shape.fill(accent.opacity(targeted ? 0.16 : 0))
+            .overlay {
+                if targeted && !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+                        let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                        border(shape, phase: phase * 18)
+                    }
+                } else {
+                    border(shape, phase: 0)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: targeted)
+            .allowsHitTesting(false)
+    }
+
+    private func border(_ shape: RoundedRectangle, phase: CGFloat) -> some View {
+        shape.strokeBorder(targeted ? accent : Color(white: 0.095),
+                           style: StrokeStyle(lineWidth: 2.8, lineCap: .round, dash: [6, 12], dashPhase: phase))
+    }
+}
+
+struct TrayHeaderActions: View {
+    let tray: FileTrayManager
+    let accent: Color
+
+    var body: some View {
+        if !tray.selectedIDs.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                controls(count: "\(tray.selectedIDs.count) selected")
+                controls(count: "\(tray.selectedIDs.count)")
+                controls(count: nil)
+                    .help("\(tray.selectedIDs.count) selected")
+            }
+        } else if let status = tray.statusMessage {
+            Text(status)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1)
+                .help(status)
+        }
+    }
+
+    private func controls(count: String?) -> some View {
+        HStack(spacing: 1) {
+            if let count {
+                Text(count)
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.82))
+                    .padding(.horizontal, 5)
+            }
+            action("doc.on.doc", "Copy (⌘C)") { tray.copySelectedToPasteboard() }
+            action("airplayaudio", "AirDrop selected", tint: accent) { share() }
+            action("trash", "Remove (⌫)") { tray.removeSelected() }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 26)
+        .background(Color(white: 0.13), in: Capsule())
+        .fixedSize()
+    }
+
+    private func share() {
+        tray.shareViaAirDrop(tray.selectedItems.map(\.url))
+    }
+
+    private func action(_ symbol: String, _ label: String, tint: Color = .white,
+                        perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }
 
@@ -15,86 +95,20 @@ struct TrayTabView: View {
     @Binding var isDraggingOver: Bool
     @Binding var isDraggingOut: Bool
 
+    let isExpanded: Bool
+
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        Group {
             if tray.items.isEmpty {
                 emptyDropZone
             } else {
                 populatedTray
             }
-
-            if let status = tray.statusMessage {
-                Text(status)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(Color(white: 0.16).opacity(0.95))
-                            .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.75))
-                    )
-                    .padding(10)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
-            } else if !tray.selectedIDs.isEmpty {
-                HStack(spacing: 6) {
-                    Text("\(tray.selectedIDs.count) selected")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .padding(.leading, 4)
-
-                    Button {
-                        tray.copySelectedToPasteboard()
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.white.opacity(0.14)))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy (⌘C)")
-
-                    Button {
-                        tray.shareViaAirDrop(tray.selectedItems.map(\.url))
-                    } label: {
-                        Image(systemName: "airplayaudio")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(accent.opacity(0.75)))
-                    }
-                    .buttonStyle(.plain)
-                    .help("AirDrop selected")
-
-                    Button {
-                        tray.removeSelected()
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.white.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Remove (⌫)")
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule()
-                        .fill(Color(white: 0.14).opacity(0.95))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
-                )
-                .padding(8)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
         }
-        .animation(.easeOut(duration: 0.16), value: tray.statusMessage)
-        .animation(.easeOut(duration: 0.16), value: tray.selectedIDs.isEmpty)
+        .background(TrayOutline(accent: accent, targeted: isDraggingOver))
+        .task(id: isExpanded) {
+            if isExpanded { await tray.refreshMissingFiles() }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -108,13 +122,12 @@ struct TrayTabView: View {
                 .foregroundStyle(.white.opacity(0.6))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(TrayOutline())
     }
 
     private var populatedTray: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(spacing: 6) {
                     ForEach(tray.items) { item in
                         TrayFileCard(
                             item: item,
@@ -126,23 +139,30 @@ struct TrayTabView: View {
                         .id(item.id)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 18)
+                .frame(maxHeight: .infinity)
             }
-            .onChange(of: tray.items.first?.id) { _, newFirstID in
-                if let newFirstID {
+            .onChange(of: isExpanded, initial: true) { _, open in
+                if open, let id = tray.selectionFocusID ?? tray.items.last?.id {
+                    proxy.scrollTo(id)
+                }
+            }
+            .onChange(of: tray.selectionFocusID) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+            .onChange(of: tray.items.last?.id) { _, newLastID in
+                if let newLastID {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(newFirstID, anchor: .leading)
+                        proxy.scrollTo(newLastID, anchor: .trailing)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 12)
         .contentShape(Rectangle())
         .onTapGesture {
             tray.clearSelection()
         }
-        .background(TrayOutline())
     }
 }
 
@@ -174,30 +194,22 @@ private struct TrayFileCard: View {
                             .frame(width: 40, height: 36)
                     }
                 }
-                .padding(1)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSelected ? accent.opacity(0.28) : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(isSelected ? accent : Color.clear, lineWidth: 1.5)
-                )
+                .frame(height: 38)
 
                 Text(item.name)
-                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(isSelected ? 1 : 0.88))
+                    .lineLimit(1)
                     .truncationMode(.middle)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(isSelected ? accent : Color.clear)
-                    )
-                    .frame(width: 64)
+                    .frame(width: 76)
             }
+            .frame(width: 84, height: 74)
+            .background {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(isSelected ? accent.opacity(0.18) : .clear)
+                    .strokeBorder(isSelected ? accent.opacity(0.78) : .clear, lineWidth: 1)
+            }
+            .help(item.name)
             .overlay(
                 MultiFileDragRepresentable(
                     item: item,

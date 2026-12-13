@@ -52,7 +52,7 @@ class NotchWindow(QWidget):
     EXPANDED_W = 760
     EXPANDED_H = 238
 
-    def __init__(self, store: SettingsStore) -> None:
+    def __init__(self, store: SettingsStore, diagnostics=None) -> None:
         super().__init__(None)
         self._store = store
         self._expanded = False
@@ -153,6 +153,8 @@ class NotchWindow(QWidget):
         self._nook_tab.open_tray_requested.connect(lambda: self.select_tab(1))
 
         self._tray_tab = TrayTabWidget(self._tray_mgr)
+        if diagnostics is not None:
+            self._tray_tab.files_added.connect(lambda: diagnostics.event("tray_add"))
         self._tray_tab.files_changed.connect(self._update_closed_summary)
         self._tray_tab.drag_out_changed.connect(self._on_drag_out_changed)
 
@@ -427,8 +429,9 @@ class NotchWindow(QWidget):
         if self._dragging_out:
             event.ignore()
             return
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+        if event.possibleActions() & Qt.DropAction.CopyAction and any(u.isLocalFile() for u in event.mimeData().urls()):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
             self.set_expanded(True)
             self.select_tab(1)
 
@@ -441,7 +444,8 @@ class NotchWindow(QWidget):
             self.set_expanded(True)
             self.select_tab(1)
             self._tray_tab.add_paths(paths)
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
 
     def _on_drag_out_changed(self, dragging: bool) -> None:
         self._dragging_out = dragging
@@ -528,6 +532,7 @@ class NotchWindow(QWidget):
             return
         if url == self._small_art_url:
             return
+        self._clear_small_art("♪")
         self._small_art_url = url
         if url.startswith("file://") or url.startswith("/"):
             local_path = QUrl(url).toLocalFile() if url.startswith("file://") else url

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PyQt6.QtCore import QMimeData, QPoint, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QMimeData, QPoint, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDrag, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -36,7 +36,8 @@ class _TrayTile(QFrame):
         self.item = item
         self._press_pos: QPoint | None = None
         self._did_drag = False
-        self.setFixedSize(96, 108)
+        self.setFixedSize(96, 88)
+        self.setObjectName("trayTile")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.set_selected(selected)
 
@@ -45,7 +46,7 @@ class _TrayTile(QFrame):
         lay.setSpacing(4)
 
         thumb = QLabel()
-        thumb.setFixedSize(54, 54)
+        thumb.setFixedSize(42, 42)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         thumb.setStyleSheet("background: transparent; border: none;")
 
@@ -54,8 +55,8 @@ class _TrayTile(QFrame):
             if not pm.isNull():
                 thumb.setPixmap(
                     pm.scaled(
-                        54,
-                        54,
+                        42,
+                        42,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
@@ -69,10 +70,15 @@ class _TrayTile(QFrame):
             thumb.setText(icon)
             thumb.setStyleSheet("font-size: 26px; color: #f2f2f7; border: none;")
 
-        name = QLabel(item.name if len(item.name) <= 13 else item.name[:12] + "…")
+        name = QLabel()
+        name.setTextFormat(Qt.TextFormat.PlainText)
         name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         name.setToolTip(f"{item.name}\n{item.human_size}")
         name.setStyleSheet("color: #f2f2f7; font-size: 10px; border: none; background: transparent;")
+
+        name.ensurePolished()
+        name.setText(name.fontMetrics().elidedText(item.name, Qt.TextElideMode.ElideMiddle, 80))
+        self.setToolTip(name.toolTip())
 
         size_lbl = QLabel(item.human_size)
         size_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -88,12 +94,12 @@ class _TrayTile(QFrame):
     def set_selected(self, selected: bool) -> None:
         if selected:
             self.setStyleSheet(
-                "QFrame { background: #0a84ff44; border: 1.5px solid #0a84ff; border-radius: 10px; }"
+                "QFrame#trayTile { background: rgba(0, 214, 188, 46); border: 1px solid #00bfa9; border-radius: 13px; }"
             )
         else:
             self.setStyleSheet(
-                "QFrame { background: #121216; border: 1px solid #222228; border-radius: 10px; }"
-                "QFrame:hover { background: #1c1c22; }"
+                "QFrame#trayTile { background: #121216; border: 1px solid #222228; border-radius: 10px; }"
+                "QFrame#trayTile:hover { background: #1c1c22; }"
             )
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -139,6 +145,7 @@ class _TrayTile(QFrame):
 class TrayTabWidget(QWidget):
     """Drag-and-drop file shelf tab."""
 
+    files_added = pyqtSignal()
     files_changed = pyqtSignal(int)
     drag_out_changed = pyqtSignal(bool)
 
@@ -146,6 +153,8 @@ class TrayTabWidget(QWidget):
         super().__init__(parent)
         self._manager = manager
         self._selected: set[str] = set()
+        self._anchor = self._focus = None
+        self._tiles = {}
         self._dragging_out = False
         self.setAcceptDrops(True)
 
@@ -177,18 +186,26 @@ class TrayTabWidget(QWidget):
 
         # Dashed drop area + horizontal tile strip
         self._drop_frame = QFrame()
+        self._drop_frame.setObjectName("dropFrame")
         self._drop_frame.setFixedHeight(130)
         self._drop_frame.setStyleSheet(
-            "QFrame { background: #09090b; border: 1.5px dashed #2e2e36; border-radius: 14px; }"
+            "QFrame#dropFrame { background: #09090b; border: 1.5px dashed #2e2e36; border-radius: 14px; }"
         )
         drop_lay = QVBoxLayout(self._drop_frame)
         drop_lay.setContentsMargins(8, 6, 8, 6)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
+        self._scroll.viewport().setStyleSheet("background: transparent;")
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setStyleSheet("background: transparent; border: none;")
+        self._scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollBar:horizontal { height: 6px; background: transparent; }"
+            "QScrollBar::handle:horizontal { background: #525258; border-radius: 3px; min-width: 24px; }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
+            "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }"
+        )
 
         self._tiles_host = QWidget()
         self._tiles_host.setStyleSheet("background: transparent;")
@@ -196,6 +213,7 @@ class TrayTabWidget(QWidget):
         self._tiles_lay.setContentsMargins(2, 2, 2, 2)
         self._tiles_lay.setSpacing(8)
         self._scroll.setWidget(self._tiles_host)
+        self._scroll.horizontalScrollBar().rangeChanged.connect(self._sync_scroll)
         drop_lay.addWidget(self._scroll)
         root.addWidget(self._drop_frame)
 
@@ -205,6 +223,10 @@ class TrayTabWidget(QWidget):
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self, activated=self._remove_selected)
         QShortcut(QKeySequence(Qt.Key.Key_Backspace), self, activated=self._remove_selected)
 
+        for key in ("Left", "Right", "Shift+Left", "Shift+Right"):
+            QShortcut(QKeySequence(key), self, activated=lambda k=key: self._move(k))
+        QShortcut(QKeySequence("Escape"), self, activated=self._deselect)
+        QShortcut(QKeySequence("Ctrl+V"), self, activated=self._paste)
         self.refresh()
 
     @staticmethod
@@ -220,7 +242,41 @@ class TrayTabWidget(QWidget):
 
     def add_paths(self, paths: list[str]) -> None:
         if self._manager.add_paths(paths):
+            self.files_added.emit()
+            self._deselect()
             self.refresh()
+            QTimer.singleShot(0, self._reveal_last)
+
+    def _paste(self):
+        mime = QApplication.clipboard().mimeData()
+        if mime:
+            self.add_paths([u.toLocalFile() for u in mime.urls() if u.isLocalFile()])
+
+    def _sync_scroll(self, minimum, maximum):
+        if self._focus in self._tiles:
+            self._scroll.ensureWidgetVisible(self._tiles[self._focus], 4, 0)
+        else:
+            self._reveal_last()
+
+    def _reveal_last(self):
+        bar = self._scroll.horizontalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        missing = set()
+        for item in self._manager.items:
+            try:
+                Path(item.path).lstat()
+            except FileNotFoundError:
+                missing.add(item.id)
+            except OSError:
+                continue
+        if missing:
+            self._manager.remove_ids(missing)
+            self.refresh()
+        if not self._focus:
+            QTimer.singleShot(0, self._reveal_last)
 
     def refresh(self) -> None:
         while self._tiles_lay.count():
@@ -230,6 +286,9 @@ class TrayTabWidget(QWidget):
 
         valid_ids = {i.id for i in self._manager.items}
         self._selected &= valid_ids
+        self._tiles.clear()
+        if self._focus not in valid_ids or self._anchor not in valid_ids:
+            self._focus = self._anchor = next(iter(self._selected), None)
 
         if not self._manager.items:
             placeholder = QLabel("Drag & drop files onto the notch to store them temporarily")
@@ -240,30 +299,63 @@ class TrayTabWidget(QWidget):
         else:
             for item in self._manager.items:
                 tile = _TrayTile(item, item.id in self._selected)
+                self._tiles[item.id] = tile
                 tile.clicked.connect(self._on_tile_clicked)
                 tile.double_clicked.connect(self._on_tile_double_clicked)
                 tile.drag_requested.connect(self._start_drag)
                 self._tiles_lay.addWidget(tile)
             self._tiles_lay.addStretch(1)
-            n = len(self._manager.items)
-            sel = len(self._selected)
-            self._count_lbl.setText(
-                f"{n} file{'s' if n != 1 else ''}" + (f" · {sel} selected" if sel else "")
-            )
+            self._update_selection()
         self.files_changed.emit(len(self._manager.items))
 
-    def _on_tile_clicked(self, item_id: str, modifiers) -> None:
-        if modifiers & Qt.KeyboardModifier.ControlModifier:
-            if item_id in self._selected:
-                self._selected.remove(item_id)
-            else:
-                self._selected.add(item_id)
+    def _update_selection(self):
+        for key, tile in self._tiles.items():
+            tile.set_selected(key in self._selected)
+        n = len(self._tiles)
+        count = len(self._selected)
+        if n:
+            self._count_lbl.setText(f"{n} file{'s' if n != 1 else ''}" + (f" · {count} selected" if count else ""))
+        if self._focus in self._tiles:
+            self._scroll.ensureWidgetVisible(self._tiles[self._focus], 4, 0)
+
+    def _deselect(self):
+        self._selected.clear()
+        self._focus = self._anchor = None
+        self._update_selection()
+
+    def _move(self, key):
+        ids = list(self._tiles)
+        if not ids:
+            return
+        step = 1 if key.endswith("Right") else -1
+        index = ids.index(self._focus) if self._focus in ids else (-1 if step > 0 else len(ids))
+        target = ids[max(0, min(len(ids) - 1, index + step))]
+        self._select(target, key.startswith("Shift"), False)
+
+    def _select(self, item_id, extend, toggle):
+        ids = list(self._tiles)
+        if extend and self._anchor in ids:
+            a, b = sorted((ids.index(self._anchor), ids.index(item_id)))
+            selected = set(ids[a:b + 1])
+            self._selected = self._selected | selected if toggle else selected
         else:
-            if self._selected == {item_id}:
-                self._selected.clear()
+            if toggle:
+                self._selected.symmetric_difference_update({item_id})
             else:
                 self._selected = {item_id}
-        self.refresh()
+            if item_id not in self._selected:
+                item_id = next((i for i in ids if i in self._selected), None)
+            self._anchor = item_id
+        self._focus = item_id
+        self._update_selection()
+
+    def _on_tile_clicked(self, item_id: str, modifiers) -> None:
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        if not shift and not ctrl and self._selected == {item_id}:
+            self._deselect()
+        else:
+            self._select(item_id, shift, ctrl)
 
     def _on_tile_double_clicked(self, item_id: str) -> None:
         item = next((i for i in self._manager.items if i.id == item_id), None)
@@ -284,7 +376,7 @@ class TrayTabWidget(QWidget):
         return mime
 
     def _copy_selected(self) -> None:
-        target_ids = self._selected if self._selected else {i.id for i in self._manager.items[:1]}
+        target_ids = self._selected if self._selected else {i.id for i in self._manager.items}
         urls = [
             QUrl.fromLocalFile(i.path)
             for i in self._manager.items
@@ -344,7 +436,7 @@ class TrayTabWidget(QWidget):
 
     def _select_all(self) -> None:
         self._selected = {i.id for i in self._manager.items}
-        self.refresh()
+        self._update_selection()
 
     def _browse_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, "Add Files to NotchHub Tray")
@@ -379,8 +471,9 @@ class TrayTabWidget(QWidget):
         if self._dragging_out:
             event.ignore()
             return
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+        if event.possibleActions() & Qt.DropAction.CopyAction and any(u.isLocalFile() for u in event.mimeData().urls()):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
 
     def dropEvent(self, event) -> None:  # noqa: N802
         if self._dragging_out:
@@ -389,4 +482,5 @@ class TrayTabWidget(QWidget):
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         if paths:
             self.add_paths(paths)
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()

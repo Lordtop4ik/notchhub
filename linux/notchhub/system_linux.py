@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -98,18 +99,15 @@ def _parse_gdbus_metadata(text: str) -> dict[str, Any]:
     if m_status:
         out["PlaybackStatus"] = m_status.group(1)
 
-    m_title = re.search(r"'xesam:title':\s*<'(.*?)'>", text)
-    if m_title:
-        out["xesam:title"] = m_title.group(1)
-
-    m_artist = re.search(r"'xesam:artist':\s*<\[(.*?)\]>", text)
-    if m_artist:
-        artists = re.findall(r"'([^']+)'", m_artist.group(1))
-        out["xesam:artist"] = artists
-
-    m_art = re.search(r"'mpris:artUrl':\s*<'([^']+)'>", text)
-    if m_art:
-        out["mpris:artUrl"] = m_art.group(1)
+    # GLib can use double quotes for strings containing apostrophes.
+    quoted = r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*" """.strip()
+    for key in ("xesam:title", "xesam:album", "mpris:artUrl", "xesam:artist", "xesam:albumArtist"):
+        match = re.search(rf"'{key}':\s*<({quoted}|\[.*?\])>", text, re.S)
+        if match:
+            try:
+                out[key] = ast.literal_eval(match.group(1))
+            except (ValueError, SyntaxError):
+                continue
 
     m_len = re.search(r"'mpris:length':\s*<(?:int64|uint64|int32|double)?\s*(-?\d+(?:\.\d+)?)>", text)
     if m_len:
@@ -195,7 +193,7 @@ class MprisController:
         candidates: list[MediaState] = []
         for bus_name in players:
             state = self._read_player(bus_name)
-            if state is not None:
+            if state is not None and state.active:
                 candidates.append(state)
 
         if not candidates:
@@ -205,7 +203,8 @@ class MprisController:
         candidates.sort(
             key=lambda c: (
                 1 if c.playing else 0,
-                1 if bool(c.title) else 0,
+                1 if c.title and c.title != c.player_name else 0,
+                1 if c.bus_name == self._last_state.bus_name else 0,
                 1 if bool(c.art_url) else 0,
             ),
             reverse=True,
@@ -320,7 +319,7 @@ class MprisController:
     ) -> MediaState:
         is_playing = status.lower() == "playing"
         title = str(meta.get("xesam:title", "") or "").strip() if hasattr(meta, "get") else ""
-        artist = _safe_artists(meta.get("xesam:artist")) if hasattr(meta, "get") else ""
+        artist = _safe_artists(meta.get("xesam:artist") or meta.get("xesam:albumArtist")) if hasattr(meta, "get") else ""
         album = str(meta.get("xesam:album", "") or "").strip() if hasattr(meta, "get") else ""
         art_url = str(meta.get("mpris:artUrl", "") or "").strip() if hasattr(meta, "get") else ""
         raw_len = _safe_int(meta.get("mpris:length"), 0) if hasattr(meta, "get") else 0
@@ -331,7 +330,7 @@ class MprisController:
 
         player_name = friendly_player_name(bus_name, identity)
         return MediaState(
-            active=bool(title or is_playing or status.lower() == "paused"),
+            active=status.lower() != "stopped" and bool(title or is_playing or status.lower() == "paused"),
             playing=is_playing,
             title=title or player_name,
             artist=artist,
@@ -369,7 +368,7 @@ class MprisController:
                     "/org/mpris/MediaPlayer2",
                     "--method",
                     f"org.mpris.MediaPlayer2.Player.{method}",
-                ] + [str(a) for a in args]
+                ] + (["--"] if args else []) + [str(a) for a in args]
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 pass
