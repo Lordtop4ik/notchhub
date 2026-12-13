@@ -26,6 +26,9 @@ class NoteItem:
     text: str
     color: str = "#f5c542"
     updated_at: float = 0.0
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
 
 
 class NotesManager:
@@ -56,6 +59,9 @@ class NotesManager:
                         text=str(item.get("text", "")),
                         color=str(item.get("color", NOTE_COLORS[0])),
                         updated_at=float(item.get("updated_at", 0.0)),
+                        bold=bool(item.get("bold")),
+                        italic=bool(item.get("italic")),
+                        underline=bool(item.get("underline")),
                     )
                     for item in data
                     if isinstance(item, dict)
@@ -183,54 +189,42 @@ class TasksManager:
 # Countdown Timer
 # ---------------------------------------------------------------------------
 
-class TimerManager:
-    def __init__(self, on_finished: Callable[[], None] | None = None) -> None:
-        self.total_seconds: int = 300  # default 5m
-        self.remaining_seconds: int = 300
-        self.running: bool = False
-        self._on_finished = on_finished
-
-    def set_duration(self, seconds: int) -> None:
-        clamped = max(10, min(seconds, 35999))
-        self.total_seconds = clamped
-        self.remaining_seconds = clamped
-        self.running = False
-
-    def adjust_seconds(self, delta: int) -> None:
-        if self.running:
-            return
-        self.set_duration(self.remaining_seconds + delta)
-
-    def toggle(self) -> None:
-        if self.remaining_seconds <= 0:
-            self.remaining_seconds = self.total_seconds
-        self.running = not self.running
-
-    def reset(self) -> None:
-        self.running = False
-        self.remaining_seconds = self.total_seconds
-
-    def tick(self) -> bool:
-        """Advance timer by 1 second. Returns True if timer just finished."""
-        if not self.running:
-            return False
-        if self.remaining_seconds > 0:
-            self.remaining_seconds -= 1
-        if self.remaining_seconds <= 0:
-            self.running = False
-            if self._on_finished:
-                self._on_finished()
-            return True
-        return False
+@dataclass(eq=False)
+class Countdown:
+    remaining_seconds: int
+    running: bool = True
 
     @property
     def formatted(self) -> str:
-        secs = max(0, self.remaining_seconds)
-        h, rem = divmod(secs, 3600)
+        h, rem = divmod(self.remaining_seconds, 3600)
         m, s = divmod(rem, 60)
-        if h > 0:
-            return f"{h:02d}:{m:02d}:{s:02d}"
-        return f"{m:02d}:{s:02d}"
+        return (f"{h:02d}:" if h else "") + f"{m:02d}:{s:02d}"
+
+
+class TimerManager:
+    def __init__(self, on_finished: Callable[[], None] | None = None) -> None:
+        self.items: list[Countdown] = []
+        self._on_finished = on_finished
+
+    @property
+    def primary(self) -> Countdown | None:
+        return next((t for t in self.items if t.running), self.items[0] if self.items else None)
+
+    def start(self, seconds: int) -> None:
+        if 0 < seconds < 86400:
+            self.items.insert(0, Countdown(seconds))
+
+    def tick(self) -> bool:
+        finished = False
+        for timer in self.items.copy():
+            if timer.running:
+                timer.remaining_seconds -= 1
+                if timer.remaining_seconds <= 0:
+                    self.items.remove(timer)
+                    finished = True
+                    if self._on_finished:
+                        self._on_finished()
+        return finished
 
 
 # ---------------------------------------------------------------------------

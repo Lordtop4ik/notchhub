@@ -90,6 +90,79 @@ class TrayMediaTests(unittest.TestCase):
             tray.close()
             app.processEvents()
 
+    def test_player_styles_colors_and_pause(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from PyQt6.QtGui import QPixmap
+        except ModuleNotFoundError:
+            self.skipTest("PyQt6 unavailable")
+        from notchhub.notch_window import NotchWindow
+        from notchhub.settings_dialog import SettingsDialog
+        from notchhub.settings_store import SettingsStore
+        from notchhub.system_linux import MediaState
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, XDG_DATA_HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_RUNTIME_DIR=tmp
+        ):
+            store = SettingsStore()
+            window = NotchWindow(store)
+            window.show()
+            self.addCleanup(lambda: (window.close(), app.processEvents()))
+            window._media_timer.stop()
+            window._clock_timer.stop()
+            dialog = SettingsDialog(store, window)
+            dialog.settings_changed.connect(window.apply_settings)
+            dialog._player_style.setCurrentText("Vinyl")
+            dialog._accent.setCurrentText("Pink")
+            self.assertEqual(SettingsStore().settings.player_style, "vinyl")
+            state = MediaState(active=True, playing=True, title="First")
+            with patch.object(window._mpris, "poll", side_effect=lambda: state):
+                for source, channel in (("youtube", 0), ("spotify", 1), ("", 0)):
+                    state.source = source
+                    window._poll_media_and_downloads()
+                    for style in ("spectrograph", "wave", "bars", "circle"):
+                        dialog._viz_combo.setCurrentText(style)
+                        image = window._viz.grab().toImage()
+                        pixels = [image.pixelColor(x, y).getRgb()[:3]
+                                  for x in range(image.width()) for y in range(image.height())]
+                        bright = [rgb for rgb in pixels if max(rgb) > 90]
+                        self.assertTrue(bright, style)
+                        self.assertTrue(all(rgb[channel] == max(rgb) for rgb in bright), style)
+                self.assertEqual(window._viz._accent.name(), "#ff375f")
+                self.assertTrue(window._vinyl._timer.isActive())
+                self.assertFalse(window._nook_tab._vinyl._timer.isActive())
+                window._vinyl.skip(-1)
+                state.title = "Second"
+                window._poll_media_and_downloads()
+                self.assertEqual(window._vinyl._direction, -1)
+                start = window._vinyl._started
+                self.assertIsNotNone(start)
+                state.title = "Third"
+                window._poll_media_and_downloads()
+                self.assertEqual(window._vinyl._incoming, 1)
+                cover = QPixmap(32, 32)
+                cover.fill()
+                window._nook_tab._set_art_pixmap(cover)
+                self.assertEqual(window._vinyl._started, start)
+                window.set_expanded(True)
+                window._snap_geometry(True, animate=False)
+                app.processEvents()
+                self.assertFalse(window._vinyl._timer.isActive())
+                self.assertTrue(window._nook_tab._vinyl._timer.isActive())
+                self.assertFalse(window._nook_tab._vinyl._cover.isNull())
+                state = MediaState(active=True, title="Third")
+                window._poll_media_and_downloads()
+                self.assertTrue(window._pause_grace.isActive())
+                self.assertFalse(window._nook_tab._vinyl._timer.isActive())
+                dialog._player_style.setCurrentText("Classic")
+                self.assertTrue(window._nook_tab._art_label.isVisible())
+                self.assertFalse(window._left_badge.icon().isNull())
+                dialog._reset()
+                self.assertEqual(store.settings.player_style, "classic")
+                self.assertEqual(store.settings.accent_theme, "Blue")
+
     def test_notch_theme_and_widget_layout(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         try:
@@ -167,6 +240,8 @@ class TrayMediaTests(unittest.TestCase):
             state.can_seek = False
             controller.seek_fraction(0.5)
             self.assertEqual(send.call_count, 2)
+            controller.raise_player()
+            self.assertEqual(send.call_args.args[0][-1], "org.mpris.MediaPlayer2.Raise")
 
     def test_seek_click_drag_keyboard_and_track_change(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

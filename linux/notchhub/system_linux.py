@@ -58,6 +58,7 @@ class MediaState:
     is_live: bool = False
     track_id: str = ""
     can_seek: bool = True
+    source: str = ""
 
     @property
     def progress(self) -> float:
@@ -103,7 +104,7 @@ def _parse_gdbus_metadata(text: str) -> dict[str, Any]:
 
     # GLib can use double quotes for strings containing apostrophes.
     quoted = r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*" """.strip()
-    for key in ("xesam:title", "xesam:album", "mpris:artUrl", "xesam:artist", "xesam:albumArtist"):
+    for key in ("xesam:title", "xesam:url", "xesam:album", "mpris:artUrl", "xesam:artist", "xesam:albumArtist"):
         match = re.search(rf"'{key}':\s*<({quoted}|\[.*?\])>", text, re.S)
         if match:
             try:
@@ -343,7 +344,21 @@ class MprisController:
         if not re.fullmatch(r"/(?:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*)?", track_id):
             track_id = ""
         player_name = friendly_player_name(bus_name, identity)
+        url = str(meta.get("xesam:url") or "") if hasattr(meta, "get") else ""
+        player = f"{bus_name} {player_name}".lower()
+        browser = any(name in player for name in (
+            "firefox", "zen", "librewolf", "chrom", "brave", "vivaldi", "opera", "edge", "browser"
+        ))
+        source = ""
+        if "spotify" in player or re.match(r"https?://open[.]spotify[.]com/", url, re.I):
+            source = "spotify"
+        elif ("youtube" in player or
+              re.match(r"https?://(?:[\w-]+[.])*(?:youtube[.]com|youtu[.]be|ytimg[.]com)/", url, re.I) or
+              re.match(r"https?://(?:[\w-]+[.])*ytimg[.]com/", art_url, re.I) or
+              (browser and "youtube" in f"{title} {artist} {album}".lower())):
+            source = "youtube"
         return MediaState(
+            source=source,
             active=status.lower() != "stopped" and bool(title or is_playing or status.lower() == "paused"),
             playing=is_playing,
             title=title or player_name,
@@ -363,10 +378,11 @@ class MprisController:
         bus_name = self._last_state.bus_name
         if not bus_name:
             return
+        interface = "org.mpris.MediaPlayer2" if method == "Raise" else "org.mpris.MediaPlayer2.Player"
         if self._bus is not None and self._dbus_mod is not None:
             try:
                 obj = self._bus.get_object(bus_name, "/org/mpris/MediaPlayer2")
-                iface = self._dbus_mod.Interface(obj, "org.mpris.MediaPlayer2.Player")
+                iface = self._dbus_mod.Interface(obj, interface)
                 if method == "SetPosition":
                     iface.SetPosition(self._dbus_mod.ObjectPath(args[0]), self._dbus_mod.Int64(args[1]))
                 elif method == "Seek":
@@ -393,11 +409,14 @@ class MprisController:
                     "--object-path",
                     "/org/mpris/MediaPlayer2",
                     "--method",
-                    f"org.mpris.MediaPlayer2.Player.{method}",
+                    f"{interface}.{method}",
                 ] + (["--"] if args else []) + [str(a) for a in args]
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 pass
+
+    def raise_player(self) -> None:
+        self._call_player("Raise")
 
     def play_pause(self) -> None:
         self._call_player("PlayPause")
@@ -423,7 +442,7 @@ class MprisController:
 # Downloads Monitor (~/Downloads)
 # ---------------------------------------------------------------------------
 
-ACTIVE_DOWNLOAD_SUFFIXES = (".crdownload", ".part", ".download", ".tmp")
+ACTIVE_DOWNLOAD_SUFFIXES = (".crdownload", ".part", ".download", ".tmp", ".opdownload", ".incomplete")
 
 
 @dataclass
@@ -432,6 +451,8 @@ class DownloadStatus:
     filename: str = ""
     size_bytes: int = 0
     speed_mb_s: float = 0.0
+    count: int = 0
+    completed: int = 0
 
 
 class DownloadMonitor:
@@ -439,14 +460,14 @@ class DownloadMonitor:
 
     def __init__(self, downloads_dir: Path | None = None) -> None:
         self._dir = downloads_dir or (Path.home() / "Downloads")
-        self._prev_sizes: dict[str, tuple[int, float]] = {}
+        self._prev_sizes: dict[str, tuple[int, float, int]] = {}
 
     def poll(self, *, rescan: bool = True) -> DownloadStatus:
         if not rescan and not self._prev_sizes:
             return DownloadStatus()
 
         now = time.monotonic()
-        best: DownloadStatus | None = None
+        result = DownloadStatus()
         current_keys: set[str] = set()
 
         try:
@@ -474,35 +495,40 @@ class DownloadMonitor:
             speed_mb_s = 0.0
 
             if key in self._prev_sizes:
-                prev_size, prev_t = self._prev_sizes[key]
+                prev_size, prev_t, _ = self._prev_sizes[key]
                 dt = max(0.05, now - prev_t)
                 delta = size - prev_size
                 if delta > 0:
                     speed_mb_s = (delta / (1024 * 1024)) / dt
 
-            self._prev_sizes[key] = (size, now)
+            self._prev_sizes[key] = (size, now, st.st_ino)
 
-            if is_partial or speed_mb_s > 0.01:
+            if (is_partial and time.time() - st.st_mtime < 60) or speed_mb_s > 0:
                 display_name = name
                 for sfx in ACTIVE_DOWNLOAD_SUFFIXES:
                     if display_name.lower().endswith(sfx):
                         display_name = display_name[: -len(sfx)]
                         break
-                candidate = DownloadStatus(
-                    active=True,
-                    filename=display_name or name,
-                    size_bytes=size,
-                    speed_mb_s=speed_mb_s,
-                )
-                if best is None or candidate.speed_mb_s > best.speed_mb_s:
-                    best = candidate
+                result.active = True
+                result.count += 1
+                result.filename = display_name or name
+                result.size_bytes += size
+                result.speed_mb_s += speed_mb_s
 
-        # Prune vanished entries
-        for stale in list(self._prev_sizes):
-            if stale not in current_keys:
-                self._prev_sizes.pop(stale, None)
-
-        return best or DownloadStatus()
+        # A disappeared temporary file may have been cancelled. Only report a
+        # rename to its expected final name on the same filesystem.
+        for stale in set(self._prev_sizes) - current_keys:
+            size, _, inode = self._prev_sizes.pop(stale)
+            partial = Path(stale)
+            if partial.suffix.lower() not in ACTIVE_DOWNLOAD_SUFFIXES or partial.exists():
+                continue
+            try:
+                final = partial.with_suffix("").stat()
+            except OSError:
+                continue
+            if inode and final.st_ino == inode and final.st_size >= max(1, size):
+                result.completed += 1
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -522,6 +548,7 @@ class SystemHUDMonitor:
 
     def __init__(self, power_supply_dir: Path | None = None) -> None:
         self._power_dir = power_supply_dir or Path("/sys/class/power_supply")
+        self._has_brightnessctl = shutil.which("brightnessctl") is not None
         self._has_wpctl = shutil.which("wpctl") is not None
         self._has_pactl = shutil.which("pactl") is not None
 
@@ -544,6 +571,32 @@ class SystemHUDMonitor:
         except (OSError, ValueError):
             pass
         return None, False
+
+    @staticmethod
+    def read_brightness(folder: Path = Path("/sys/class/backlight")) -> int | None:
+        for device in sorted(folder.glob("*")):
+            try:
+                maximum = int((device / "max_brightness").read_text())
+                value = int((device / "brightness").read_text())
+                if maximum > 0:
+                    return round(100 * value / maximum)
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def adjustment(self, brightness: bool, delta: float) -> list[str]:
+        if brightness:
+            if self._has_brightnessctl:
+                step = max(1, round(abs(delta)))
+                return ["brightnessctl", "-c", "backlight", "set", f"+{step}%" if delta > 0 else f"{step}%-"]
+        elif self._has_wpctl:
+            return ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@",
+                    f"{abs(delta):.2f}%{'+' if delta > 0 else '-'}"]
+        elif self._has_pactl:
+            volume, _ = self.read_volume()
+            if volume is not None:
+                return ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{max(0, min(100, volume + delta)):.2f}%"]
+        return []
 
     def read_volume(self) -> tuple[int | None, bool]:
         if self._has_wpctl:

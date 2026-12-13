@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .localization import tr
 from .managers import FileTrayManager, TrayFileItem
 
 
@@ -149,6 +150,7 @@ class TrayTabWidget(QWidget):
 
     def __init__(self, manager: FileTrayManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._language = "en"
         self._manager = manager
         self._selected: set[str] = set()
         self._anchor = self._focus = None
@@ -184,6 +186,7 @@ class TrayTabWidget(QWidget):
         add_btn.setObjectName("addFiles")
         for b in (add_btn, copy_btn, open_btn, rm_btn, clear_btn):
             bar.addWidget(b)
+        self._titles = [(btn, btn.text()) for btn in (add_btn, copy_btn, open_btn, rm_btn, clear_btn)]
         root.addLayout(bar)
 
         # Dashed drop area + horizontal tile strip
@@ -289,6 +292,13 @@ class TrayTabWidget(QWidget):
         if not self._focus:
             QTimer.singleShot(0, self._reveal_last)
 
+    def set_language(self, language):
+        if language != self._language:
+            self._language = language
+            for btn, text in self._titles:
+                btn.setText(tr(text, language))
+            self.refresh()
+
     def refresh(self) -> None:
         while self._tiles_lay.count():
             w = self._tiles_lay.takeAt(0)
@@ -302,11 +312,11 @@ class TrayTabWidget(QWidget):
             self._focus = self._anchor = next(iter(self._selected), None)
 
         if not self._manager.items:
-            placeholder = QLabel("Drop files here or paste with Ctrl+V")
+            placeholder = QLabel(tr("Drop files here or paste with Ctrl+V", self._language))
             placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             placeholder.setStyleSheet("color: #b7b7bf; font-size: 14px; border: none;")
             self._tiles_lay.addWidget(placeholder, 1)
-            self._count_lbl.setText("Tray is empty")
+            self._count_lbl.setText(tr("Tray is empty", self._language))
         else:
             for item in self._manager.items:
                 tile = _TrayTile(item, item.id in self._selected)
@@ -328,7 +338,9 @@ class TrayTabWidget(QWidget):
             button.setEnabled(bool(count))
         for button in self._file_actions:
             button.setEnabled(bool(n))
-        if n:
+        if n and self._language == "ru":
+            self._count_lbl.setText(f"Файлов {n}" + (f" · выбрано {count}" if count else ""))
+        elif n:
             self._count_lbl.setText(f"{n} file{'s' if n != 1 else ''}" + (f" · {count} selected" if count else ""))
         if self._focus in self._tiles:
             self._scroll.ensureWidgetVisible(self._tiles[self._focus], 4, 0)

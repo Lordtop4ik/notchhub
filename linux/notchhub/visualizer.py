@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
+import time
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QWidget
 
 
@@ -15,102 +16,82 @@ class AudioVisualizerWidget(QWidget):
         super().__init__(parent)
         self.setFixedSize(36, 18)
         self._playing = False
-        self._style = "bars"
+        self._style = "spectrograph"
         self._colored = True
-        self._phase = 0.0
+        self._accent = QColor("#0a84ff")
 
         self._timer = QTimer(self)
-        self._timer.setInterval(50)
-        self._timer.timeout.connect(self._tick)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self.update)
 
     def set_config(self, style: str, colored: bool) -> None:
         self._style = style
         self._colored = colored
         self.update()
 
-    def set_playing(self, playing: bool) -> None:
-        if self._playing == playing:
-            return
+    def set_playing(self, playing: bool, accent: QColor) -> None:
+        self._accent = accent
         self._playing = playing
-        if playing:
-            self._timer.start()
+        if playing and self.isVisible():
+            if not self._timer.isActive():
+                self._timer.start()
         else:
             self._timer.stop()
         self.update()
 
-    def _tick(self) -> None:
-        self._phase += 0.28
-        self.update()
+    def hideEvent(self, event):
+        self._timer.stop()
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event):
+        if self._playing:
+            self._timer.start()
+
+    def paintEvent(self, event) -> None:
+        if not self._playing:
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w = self.width()
-        h = self.height()
-
-        accent = QColor("#30d158") if self._colored else QColor("#ffffff")
-        secondary = QColor("#64d2ff") if self._colored else QColor("#bbbbbb")
-
-        if not self._playing:
-            # Subtle idle dots
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 70))
-            for i in range(4):
-                x = 6 + i * 7
-                p.drawEllipse(x, h // 2 - 1, 3, 3)
-            return
-
+        p.translate(self.width() / 2, self.height() / 2)
+        p.setPen(Qt.PenStyle.NoPen)
+        color = self._accent if self._colored else QColor(255, 255, 255, 217)
+        t = time.monotonic()
+        height = 13
         if self._style == "wave":
             path = QPainterPath()
-            mid = h / 2.0
-            for x in range(2, w - 2):
-                t = (x / w) * 2.0 * math.pi + self._phase
-                y = mid + math.sin(t) * (h * 0.32) * math.cos(self._phase * 0.4)
-                if x == 2:
+            for i in range(21):
+                u = i / 20
+                x = (u - 0.5) * 20.8
+                y = math.sin(u * 8 + t * 6.5) * math.sin(u * math.pi) * height * 0.36
+                if i == 0:
                     path.moveTo(x, y)
                 else:
                     path.lineTo(x, y)
-            p.setPen(QPen(accent, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setPen(QPen(color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawPath(path)
-
         elif self._style == "circle":
-            cx, cy = w / 2.0, h / 2.0
-            r = 4.0 + 3.0 * (0.5 + 0.5 * math.sin(self._phase * 1.4))
-            p.setPen(QPen(accent, 1.8))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(int(cx - r), int(cy - r), int(r * 2), int(r * 2))
-            r2 = 2.0 + 1.5 * (0.5 + 0.5 * math.cos(self._phase * 1.8))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(secondary)
-            p.drawEllipse(int(cx - r2), int(cy - r2), int(r2 * 2), int(r2 * 2))
-
-        elif self._style == "spectrograph":
-            bars = 7
-            bar_w = 2.6
-            gap = 2.0
-            total_w = bars * bar_w + (bars - 1) * gap
-            start_x = (w - total_w) / 2.0
-            p.setPen(Qt.PenStyle.NoPen)
-            for i in range(bars):
-                amp = 0.25 + 0.75 * abs(math.sin(self._phase * 1.1 + i * 0.75))
-                bh = max(3.0, amp * (h - 4))
-                x = start_x + i * (bar_w + gap)
-                y = (h - bh) / 2.0
-                color = accent if i % 2 == 0 else secondary
-                p.setBrush(color)
-                p.drawRoundedRect(int(x), int(y), int(bar_w), int(bh), 1.3, 1.3)
-
-        else:  # "bars"
-            bars = 4
-            bar_w = 3.5
-            gap = 3.5
-            total_w = bars * bar_w + (bars - 1) * gap
-            start_x = (w - total_w) / 2.0
-            p.setPen(Qt.PenStyle.NoPen)
-            for i in range(bars):
-                amp = 0.25 + 0.75 * abs(math.sin(self._phase + i * 1.15))
-                bh = max(4.0, amp * (h - 3))
-                x = start_x + i * (bar_w + gap)
-                y = (h - bh) / 2.0
-                p.setBrush(accent if i % 2 == 0 else secondary)
-                p.drawRoundedRect(int(x), int(y), int(bar_w), int(bh), 1.8, 1.8)
+            radius = height * (0.86 + 0.14 * math.sin(t * 5.5)) / 2
+            p.setBrush(color)
+            p.setOpacity(0.28)
+            p.drawEllipse(QPointF(), radius, radius)
+            p.setOpacity(1)
+            p.drawEllipse(QPointF(), height * 0.23, height * 0.23)
+        else:
+            classic = self._style == "bars"
+            width, gap = (2.6, 2.5) if classic else (2.2, 2)
+            for i, (speed, phase) in enumerate(((5.4, 0), (7.2, 1.3), (6.1, 2.6), (8, 0.7))):
+                beat = t * speed * (1.35 if classic else 1)
+                wave = 0.6 * math.sin(beat + phase) + 0.4 * math.cos(beat * 0.63 + phase * 1.7)
+                h = 3 + (wave + 1) * (height - 3) / 2
+                x = (i - 1.5) * (width + gap) - width / 2
+                y = height / 2 - h if classic else -h / 2
+                if classic:
+                    p.setBrush(color)
+                else:
+                    gradient = QLinearGradient(0, y, 0, y + h)
+                    fade = QColor(color)
+                    fade.setAlphaF(color.alphaF() * 0.65)
+                    gradient.setColorAt(0, color)
+                    gradient.setColorAt(1, fade)
+                    p.setBrush(gradient)
+                p.drawRoundedRect(QRectF(x, y, width, h), 1, 1)
+        p.end()

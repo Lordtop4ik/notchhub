@@ -4,24 +4,24 @@ from __future__ import annotations
 
 import datetime
 import os
-import time
 from pathlib import Path
 
 from PyQt6.QtCore import (
     QEasingCurve,
+    pyqtSignal,
     QFileSystemWatcher,
     QStandardPaths,
     QPoint,
     QPropertyAnimation,
+    QProcess,
     QRect,
     Qt,
     QTimer,
-    QUrl,
 )
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QGraphicsBlurEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -31,7 +31,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .appearance import rounded_cover, set_symbol, symbol_pixmap
+from .vinyl import VinylWidget
+from .localization import tr
+from .appearance import music_accent, rounded_cover, set_symbol, symbol_pixmap
 from .managers import FileTrayManager, NotesManager, TasksManager, TimerManager
 from .mirror_tab import MirrorTabWidget
 from .nook_tab import NookTabWidget
@@ -51,6 +53,7 @@ from .visualizer import AudioVisualizerWidget
 class NotchWindow(QWidget):
     """Frameless top-center interactive notch panel."""
 
+    settings_applied = pyqtSignal()
     CLOSED_W = 266
     CLOSED_H = 40
     EXPANDED_W = 760
@@ -68,14 +71,19 @@ class NotchWindow(QWidget):
         self._expanded = False
         self._locked = False
         self._editing_text = False
+        self._dual_drop = False
         self._dragging_out = False
         self._active_tab = 0  # 0=Nook, 1=Tray, 2=Mirror
         self._drag_offset: QPoint | None = None
         self._manual_x: int | None = None
         self._media_state = MediaState()
-        self._small_art_url = ""
-        self._art_retry_at = None
-        self._net = QNetworkAccessManager(self)
+        self._cover = QPixmap()
+        self._cover_icon = QIcon()
+        self._pause_grace = QTimer(self)
+        self._track_peek = QTimer(self)
+        for timer in (self._pause_grace, self._track_peek):
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._update_closed_summary)
 
         # Window flags: frameless, always-on-top (avoid Tool flag so XWayland/Wayland DnD works)
         self.setWindowTitle("NotchHub")
@@ -98,6 +106,7 @@ class NotchWindow(QWidget):
         self._dl_watcher = QFileSystemWatcher(self)
         self._dl_watcher.directoryChanged.connect(self._downloads_changed)
         self._dl_dirty = False
+        self._download_label = ""
         self._hud_monitor = SystemHUDMonitor()
         self._settings_dialog: SettingsDialog | None = None
 
@@ -173,6 +182,7 @@ class NotchWindow(QWidget):
         # Stacked tabs
         self._stack = QStackedWidget()
         self._nook_tab = NookTabWidget(self._mpris, self._notes, self._tasks, self._timer_mgr)
+        self._nook_tab.cover_changed.connect(self._set_cover)
         self._nook_tab.editing_changed.connect(self._on_editing_changed)
         self._nook_tab.open_tray_requested.connect(lambda: self.select_tab(1))
 
@@ -216,6 +226,24 @@ class NotchWindow(QWidget):
         self._clock_timer.timeout.connect(self._on_one_second_tick)
         self._clock_timer.start()
 
+        self._zones = [QLabel(self), QLabel(self)]
+        for zone in self._zones:
+            zone.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            zone.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            zone.hide()
+        self._hud = QLabel(self)
+        self._hud.setStyleSheet("background: #242429; color: white; border-radius: 12px; font-size: 13px;")
+        self._hud.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hud.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._hud.hide()
+        self._hide_hud = QTimer(self)
+        self._hide_hud.setSingleShot(True)
+        self._hide_hud.timeout.connect(self._hud.hide)
+        self._last_volume = self._last_brightness = None
+        self._adjust = QProcess(self)
+        self._adjust.finished.connect(self._adjusted)
+        self._adjust.errorOccurred.connect(lambda _: self._show_hud("Adjustment unavailable"))
+        self._wheel_delta = 0
         self.apply_settings()
         self.select_tab(0)
         self._snap_geometry(expanded=False, animate=False)
@@ -231,12 +259,20 @@ class NotchWindow(QWidget):
         lay.setSpacing(6)
 
         # Left wing (album art or tray badge)
+        self._small_glow = QLabel(bar)
+        self._small_glow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._small_glow.setFixedSize(26, 26)
+        glow = QGraphicsBlurEffect(self._small_glow)
+        glow.setBlurRadius(9)
+        self._small_glow.setGraphicsEffect(glow)
         self._left_badge = QPushButton("●")
         self._left_badge.setFixedSize(26, 26)
         self._left_badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self._left_badge.setToolTip("Click to toggle Play/Pause or open NotchHub")
+        self._vinyl = VinylWidget(self._left_badge)
+        self._vinyl.setFixedSize(31, 26)
         self._left_badge.setStyleSheet(
-            "QPushButton { background: #1a1a1f; color: #8e8e93; border: none; border-radius: 6px; font-size: 10px; }"
+            "QPushButton { background: transparent; color: #8e8e93; border: none; border-radius: 6px; font-size: 10px; }"
             "QPushButton:hover { background: #2c2c34; }"
         )
         self._left_badge.clicked.connect(self._on_left_wing_clicked)
@@ -324,10 +360,11 @@ class NotchWindow(QWidget):
     def _target_rect(self, expanded: bool) -> QRect:
         screen = QApplication.primaryScreen()
         geo = screen.geometry() if screen else QRect(0, 0, 1920, 1080)
-        w = self.EXPANDED_W if expanded else self.CLOSED_W
+        settings = self._store.settings
+        w = self.EXPANDED_W if expanded else self.CLOSED_W + settings.width_offset
         if expanded:
             if self._active_tab == 0 and self._dl_pill.isHidden():
-                w = min(w, max(530, self._nook_tab.content_width() + 52))
+                w = min(w, max(530, self._nook_tab.content_width() + 20 + 2 * settings.content_padding))
             w = min(w, geo.width() - 16)
         h = self.EXPANDED_H if expanded else self.CLOSED_H
         if self._manual_x is not None:
@@ -354,6 +391,7 @@ class NotchWindow(QWidget):
         if self._expanded == expanded:
             return
         self._expanded = expanded
+        self._hud.hide()
         self._closed_bar.setVisible(not expanded)
         self._expanded_box.setVisible(expanded)
 
@@ -361,13 +399,9 @@ class NotchWindow(QWidget):
             if (
                 self._store.settings.auto_open_tray_on_files
                 and len(self._tray_mgr.items) > 0
-                and not self._media_state.playing
+                and not (self._store.settings.live_music and self._media_state.playing)
             ):
                 self.select_tab(1)
-            elif self._active_tab == 2:
-                self._mirror_tab.start_camera()
-        else:
-            self._mirror_tab.stop_camera()
 
         self._snap_geometry(expanded=expanded, animate=True)
         self.update()
@@ -376,16 +410,14 @@ class NotchWindow(QWidget):
         self.set_expanded(not self._expanded, force=True)
 
     def select_tab(self, index: int) -> None:
+        if index == 0 and not self._store.settings.enable_nook:
+            index = 1
         self._active_tab = index
         self._stack.setCurrentIndex(index)
         for i, btn in enumerate(self._tab_buttons):
             btn.setChecked(i == index)
         if self._expanded:
             self._snap_geometry(True)
-        if self._expanded and index == 2:
-            self._mirror_tab.start_camera()
-        else:
-            self._mirror_tab.stop_camera()
 
     def toggle_lock(self) -> None:
         self._locked = not self._locked
@@ -422,9 +454,20 @@ class NotchWindow(QWidget):
             if self._dl_watcher.directories():
                 self._dl_watcher.removePaths(self._dl_watcher.directories())
             self._dl_monitor = None
+            self._download_label = ""
             self._dl_pill.hide()
+        self._tab_buttons[2].setText(tr("Mirror", s.language))
+        self._tray_tab.set_language(s.language)
+        self.settings_applied.emit()
+        padding = 6 + s.content_padding
+        self._root.setContentsMargins(padding, 6, padding, 6)
+        self._anim.setDuration(125 if s.snappy else 220)
+        self._tab_buttons[0].setVisible(s.enable_nook)
+        if not s.enable_nook and self._active_tab == 0:
+            self.select_tab(1)
+        self._refresh_cover_icon()
         self._viz.set_config(s.visualizer_style, s.colored_visualizer)
-        self._nook_tab.apply_settings(s, self._screen_width() - 68)
+        self._nook_tab.apply_settings(s, self._screen_width() - 36 - 2 * s.content_padding)
         self._update_closed_summary()
         self._snap_geometry(expanded=self._expanded, animate=False)
         self.update()
@@ -451,6 +494,49 @@ class NotchWindow(QWidget):
     def _on_hover_close_fire(self) -> None:
         if not self.underMouse():
             self.set_expanded(False)
+
+    def _show_hud(self, text):
+        self._hud.setText(text)
+        self._hud.setGeometry((self.width() - 208) // 2, 6, 208, 28)
+        self._hud.show()
+        self._hud.raise_()
+        self._hide_hud.start(1500)
+
+    def wheelEvent(self, event):
+        if self._expanded and event.position().y() > 44:
+            super().wheelEvent(event)
+            return
+        self._hover_open_timer.stop()
+        event.accept()
+        self._wheel_delta += event.angleDelta().y()
+        steps = int(self._wheel_delta / 120)
+        if not steps or self._adjust.state() != QProcess.ProcessState.NotRunning:
+            return
+        self._wheel_delta -= steps * 120
+        s = self._store.settings
+        self._adjusting_light = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        step = s.brightness_step if self._adjusting_light else s.volume_step
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            step /= 4
+        cmd = self._hud_monitor.adjustment(self._adjusting_light, steps * step)
+        if cmd:
+            self._adjust.start(cmd[0], cmd[1:])
+        else:
+            self._show_hud("Need brightnessctl" if self._adjusting_light else "Need wpctl or pactl")
+
+    def _adjusted(self, code, status):
+        if code or status != QProcess.ExitStatus.NormalExit:
+            self._show_hud("Adjustment unavailable")
+            return
+        s = self._store.settings
+        if self._adjusting_light:
+            self._last_brightness = self._hud_monitor.read_brightness()
+            if s.brightness_hud and self._last_brightness is not None:
+                self._show_hud(f"☀  {self._last_brightness}%")
+        else:
+            self._last_volume, muted = self._hud_monitor.read_volume()
+            if s.show_volume_hud and self._last_volume is not None:
+                self._show_hud("Muted" if muted else f"Volume  {self._last_volume}%")
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -483,14 +569,57 @@ class NotchWindow(QWidget):
         if event.possibleActions() & Qt.DropAction.CopyAction and any(u.isLocalFile() for u in event.mimeData().urls()):
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
-            self.set_expanded(True)
-            self.select_tab(1)
+            self._hover_open_timer.stop()
+            if self._store.settings.dual_drop and not self._expanded:
+                self._dual_drop = True
+                self._hud.hide()
+                self._closed_bar.hide()
+                self._highlight_drop(event.position().x())
+            else:
+                self.set_expanded(True)
+                self.select_tab(1)
+
+    def _highlight_drop(self, x):
+        half = self.width() // 2
+        for index, zone in enumerate(self._zones):
+            zone.setGeometry(12 + index * half, 5, half - 24, 28)
+            zone.setText("Tray" if index else tr("Clipboard", self._store.settings.language))
+            fill = "#266555" if index == int(x >= half) else "#303034"
+            zone.setStyleSheet(f"background: {fill}; color: white; border-radius: 10px;")
+            zone.show()
+
+    def dragMoveEvent(self, event):
+        if self._dual_drop:
+            self._highlight_drop(event.position().x())
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event):
+        self._end_drop()
+        event.accept()
+
+    def _end_drop(self):
+        if self._dual_drop:
+            self._dual_drop = False
+            for zone in self._zones:
+                zone.hide()
+            self._closed_bar.setVisible(not self._expanded)
 
     def dropEvent(self, event) -> None:  # noqa: N802
         if self._dragging_out:
             event.ignore()
             return
-        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        clipboard = self._dual_drop and event.position().x() < self.width() / 2
+        self._end_drop()
+        urls = [url for url in event.mimeData().urls() if url.isLocalFile()]
+        if clipboard and urls:
+            QApplication.clipboard().setMimeData(TrayTabWidget._build_file_mime(urls))
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        paths = [url.toLocalFile() for url in urls]
         if paths:
             self.set_expanded(True)
             self.select_tab(1)
@@ -506,7 +635,7 @@ class NotchWindow(QWidget):
             self._hover_close_timer.start(250)
 
     def _on_left_wing_clicked(self) -> None:
-        if self._media_state.active:
+        if self._store.settings.live_music and self._media_state.active:
             self._mpris.play_pause()
         else:
             self.toggle_expanded()
@@ -519,44 +648,64 @@ class NotchWindow(QWidget):
     # ------------------------------------------------------------------
     def _poll_media_and_downloads(self) -> None:
         state = self._mpris.poll()
+        if state.playing or not state.active:
+            self._pause_grace.stop()
+        elif self._media_state.playing:
+            self._pause_grace.start(8000)
+        if not state.playing:
+            self._track_peek.stop()
+        elif state.title and state.title != self._media_state.title:
+            self._track_peek.start(2800)
         self._media_state = state
+        self._vinyl.set_media(state)
         self._nook_tab.update_media(state)
-        self._viz.set_playing(state.playing)
-        self._update_closed_summary()
 
         was_hidden = self._dl_pill.isHidden()
         if self._dl_monitor is not None:
             dl = self._dl_monitor.poll(rescan=self._dl_dirty)
             self._dl_dirty = False
+            if dl.completed:
+                self._show_hud(f"✓  {dl.completed} ↓")
+            self._download_label = f"↓ {dl.count}  ·  {dl.speed_mb_s:.1f} MB/s" if dl.active else ""
             if dl.active and not self._compact_header:
                 short = dl.filename if len(dl.filename) <= 18 else dl.filename[:17] + "…"
-                self._dl_pill.setText(f"⬇ {short} · {dl.speed_mb_s:.1f} MB/s")
+                self._dl_pill.setText(self._download_label if dl.count > 1 else f"⬇ {short} · {dl.speed_mb_s:.1f} MB/s")
                 self._dl_pill.setVisible(True)
             else:
                 self._dl_pill.setVisible(False)
         else:
             self._dl_pill.setVisible(False)
 
+        self._update_closed_summary()
         if was_hidden != self._dl_pill.isHidden() and self._expanded and self._active_tab == 0:
             self._snap_geometry(True)
 
     def _on_one_second_tick(self) -> None:
         self._sync_panel_color()
         self._nook_tab.update_clock()
-        if self._timer_mgr.running:
+        if self._timer_mgr.items:
             self._timer_mgr.tick()
             self._nook_tab.update_timer_display()
 
+        s = self._store.settings
+        hud = self._hud_monitor.poll()
+        if s.brightness_hud and s.brightness_all:
+            brightness = self._hud_monitor.read_brightness()
+            if brightness is not None and self._last_brightness not in (None, brightness):
+                self._show_hud(f"☀  {brightness}%")
+            self._last_brightness = brightness
+        if s.show_volume_hud and hud.volume_percent is not None and self._last_volume not in (None, hud.volume_percent):
+            self._show_hud("Muted" if hud.muted else f"Volume  {hud.volume_percent}%")
+        self._last_volume = hud.volume_percent
         if self._compact_header:
             return
-        hud = self._hud_monitor.poll()
         battery = self._store.settings.show_battery_hud and hud.battery_percent is not None
         self._battery_icon.setVisible(battery)
         self._battery_text.setVisible(battery)
         if battery:
             charging = "⚡" if hud.battery_charging else ""
             self._battery_text.setText(f"{charging}{hud.battery_percent}%")
-        volume = hud.volume_percent is not None
+        volume = self._store.settings.show_volume_hud and hud.volume_percent is not None
         self._volume_icon.setVisible(volume)
         self._volume_text.setVisible(volume)
         if volume:
@@ -564,19 +713,41 @@ class NotchWindow(QWidget):
             self._volume_text.setText(f"{hud.volume_percent}%")
 
     def _update_closed_summary(self) -> None:
-        if self._media_state.playing:
+        s = self._store.settings
+        timer = self._timer_mgr.primary if s.live_timer else None
+        music = (s.live_music and (self._media_state.playing or self._pause_grace.isActive())
+                 and (not timer or self._track_peek.isActive()))
+        vinyl = music and s.player_style == "vinyl"
+        self._vinyl.accent = music_accent(self._media_state.source, s.accent_theme)
+        self._viz.set_playing(music and self._media_state.playing, self._vinyl.accent)
+        self._small_glow.setVisible(music and self._media_state.playing and s.ambient_glow
+                                    and not self._cover.isNull())
+        self._vinyl.setVisible(vinyl)
+        self._left_badge.setFixedWidth(31 if vinyl else 26)
+        self._left_badge.setIcon(QIcon())
+        if music:
             title = self._media_state.title
             prefix = "● " if self._media_state.is_live else ""
-            available = self.CLOSED_W - 44 - self._left_badge.width() - self._viz.width() - 12
+            available = self.CLOSED_W + s.width_offset - 2 * s.content_padding - 24
+            available -= self._left_badge.width() + self._viz.width()
             self._closed_title.setText(self._closed_title.fontMetrics().elidedText(
                 prefix + title, Qt.TextElideMode.ElideRight, available
             ))
-            self._load_small_art(self._media_state.art_url)
-            self._left_badge.setToolTip(f"{self._media_state.title} — click to Pause")
-        elif self._timer_mgr.running:
-            self._closed_title.setText(f"⏱ {self._timer_mgr.formatted}")
+            if not vinyl:
+                self._left_badge.setIcon(self._cover_icon)
+                self._left_badge.setIconSize(self._left_badge.size())
+            self._left_badge.setText("" if vinyl or not self._cover_icon.isNull() else "♪")
+            action = "Pause" if self._media_state.playing else "Resume"
+            details = " · ".join(filter(None, (title, self._media_state.artist, self._media_state.player_name)))
+            self._closed_title.setToolTip(details if s.song_preview else "")
+            self._left_badge.setToolTip(f"{details} — click to {action}" if s.song_preview else action)
+        elif timer:
+            self._closed_title.setText(f"{'⏱' if timer.running else 'Ⅱ'} {timer.formatted}")
             self._clear_small_art("⏱")
-        elif len(self._tray_mgr.items) > 0:
+        elif self._download_label:
+            self._closed_title.setText(self._download_label)
+            self._clear_small_art("↓")
+        elif s.live_tray_badge and self._tray_mgr.items:
             n = len(self._tray_mgr.items)
             self._closed_title.setText(f"Tray · {n} file{'s' if n != 1 else ''}")
             self._clear_small_art(str(n))
@@ -586,54 +757,26 @@ class NotchWindow(QWidget):
             self._clear_small_art("●")
 
     def _clear_small_art(self, text: str) -> None:
-        self._small_art_url = ""
-        self._left_badge.setToolTip("Play / Pause" if self._media_state.active else "Open NotchHub")
-        self._left_badge.setIcon(self._left_badge.icon().__class__())
+        self._closed_title.setToolTip("")
+        active = self._store.settings.live_music and self._media_state.active
+        self._left_badge.setToolTip("Play / Pause" if active else "Open NotchHub")
         self._left_badge.setText(text)
 
-    def _load_small_art(self, url: str) -> None:
-        if not url:
-            self._clear_small_art("♪")
-            return
-        if url == self._small_art_url and (self._art_retry_at is None or time.monotonic() < self._art_retry_at):
-            return
-        self._clear_small_art("♪")
-        self._small_art_url = url
-        self._art_retry_at = None
-        if url.startswith("file://") or url.startswith("/"):
-            local_path = QUrl(url).toLocalFile() if url.startswith("file://") else url
-            pm = QPixmap(local_path)
-            if not pm.isNull():
-                self._apply_small_art(pm)
-            else:
-                self._art_retry_at = time.monotonic() + 8
-            return
-        if url.startswith(("http://", "https://")):
-            request = QNetworkRequest(QUrl(url))
-            request.setTransferTimeout(10000)
-            reply = self._net.get(request)
-            reply.finished.connect(lambda r=reply, u=url: self._on_small_art(r, u))
+    def _set_cover(self, pm: QPixmap) -> None:
+        self._vinyl.set_cover(pm)
+        self._cover = pm
+        self._refresh_cover_icon()
+        self._update_closed_summary()
 
-    def _on_small_art(self, reply: QNetworkReply, expected_url: str) -> None:
-        try:
-            if expected_url != self._small_art_url:
-                return
-            if reply.error() == QNetworkReply.NetworkError.NoError:
-                pm = QPixmap()
-                if pm.loadFromData(bytes(reply.readAll())):
-                    self._apply_small_art(pm)
-                    return
-            self._art_retry_at = time.monotonic() + 8
-        finally:
-            reply.deleteLater()
-
-    def _apply_small_art(self, pm: QPixmap) -> None:
-        from PyQt6.QtGui import QIcon
-
-        scaled = rounded_cover(pm, self._left_badge.width(), 6)
-        self._left_badge.setText("")
-        self._left_badge.setIcon(QIcon(scaled))
-        self._left_badge.setIconSize(self._left_badge.size())
+    def _refresh_cover_icon(self) -> None:
+        if self._cover.isNull():
+            self._cover_icon = QIcon()
+            self._small_glow.clear()
+            return
+        radius = self._store.settings.artwork_corner_radius
+        icon = rounded_cover(self._cover, 26, radius)
+        self._cover_icon = QIcon(icon)
+        self._small_glow.setPixmap(icon)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._mirror_tab.stop_camera()

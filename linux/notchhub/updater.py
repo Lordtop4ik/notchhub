@@ -11,6 +11,7 @@ from PyQt6.QtCore import QCoreApplication, QObject, QProcess, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkReply, QNetworkRequest
 
 from .diagnostics import linux_release_version
+from .localization import tr
 
 RELEASES = "https://api.github.com/repos/Lordtop4ik/notchhub/releases?per_page=50"
 DOWNLOADS = "https://github.com/Lordtop4ik/notchhub/releases/download"
@@ -49,6 +50,7 @@ class Updater(QObject):
         self.busy = False
         self.installed = False
         self.automatic_reply = None
+        self._cached = None
         self._folder = None
         self._process = QProcess(self)
         self._process.finished.connect(self._finished)
@@ -80,7 +82,13 @@ class Updater(QObject):
             finally:
                 reply.deleteLater()
 
-        reply.downloadProgress.connect(lambda received, total: reply.abort() if max(received, total) > limit else None)
+        def progress(received, total):
+            if max(received, total) > limit:
+                reply.abort()
+            elif url.startswith(DOWNLOADS) and received >= 0:
+                self._status(f"Downloading {self.version}… {received * 100 // limit}%", True)
+
+        reply.downloadProgress.connect(progress)
         reply.finished.connect(finished)
         return reply
 
@@ -90,6 +98,7 @@ class Updater(QObject):
             return
         if not manual and (not settings.updates or 0 <= time.time() - settings.last_check < 86400):
             return
+        self._cached = None
         self.package = None
         self._status("Checking GitHub Releases…", True)
 
@@ -110,8 +119,13 @@ class Updater(QObject):
             self.store.save()
             if self.version:
                 self._status(f"Linux preview {self.version} is available.")
-                if not manual:
-                    self.tray.showMessage("NotchHub", f"Install {self.version} in Settings → Updates.")
+                if not manual and self.store.settings.auto_download:
+                    self.automatic_reply = self._download(background=True)
+                elif not manual:
+                    message = (f"Установите {self.version} в настройках обновлений."
+                               if self.store.settings.language == "ru" else
+                               f"Install {self.version} in Settings → Updates.")
+                    self.tray.showMessage("NotchHub", message)
             else:
                 self._status("No newer Linux preview is available.")
 
@@ -128,14 +142,31 @@ class Updater(QObject):
             else:
                 self._status("Restart failed. Reopen NotchHub from the applications menu.")
             return
+        if self._cached is not None:
+            self._downloaded(self._cached)
+        else:
+            self._download(background=False)
+
+    def _download(self, background):
         version, name, _, size = self.package
         self._status(f"Downloading {version}…", True)
-        self._get(f"{DOWNLOADS}/linux-v{version}/{name}", size, self._downloaded)
+        return self._get(f"{DOWNLOADS}/linux-v{version}/{name}", size,
+                         lambda data: self._downloaded(data, background))
 
-    def _downloaded(self, data):
+    def _downloaded(self, data, background=False):
+        if background:
+            self.automatic_reply = None
+            if not (self.store.settings.updates and self.store.settings.auto_download):
+                self._status("Automatic download cancelled.")
+                return
         _, name, digest, size = self.package
         if not data or len(data) != size or hashlib.sha256(data).hexdigest() != digest:
             self._status("Download failed or checksum mismatch. Nothing was installed.")
+            return
+        if background:
+            self._cached = data
+            self._status(f"Linux {self.version} downloaded and verified. Ready to install.")
+            self.tray.showMessage("NotchHub", tr(self.message, self.store.settings.language))
             return
         try:
             self._folder = tempfile.TemporaryDirectory(prefix="notchhub-update-")

@@ -4,6 +4,18 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 
+ACCENTS = {"Blue": "#0a84ff", "Indigo": "#5e5ce6", "Purple": "#bf5af2",
+           "Pink": "#ff375f", "Mint": "#63e6e2", "Amber": "#ff9f0a"}
+
+
+def music_accent(source: str, theme: str) -> QColor:
+    if source == "spotify":
+        return QColor("#30d158")
+    if source == "youtube":
+        return QColor("#ff453a")
+    return QColor(ACCENTS.get(theme, ACCENTS["Blue"]))
+
+
 def rounded_cover(source: QPixmap, size: int, radius: int) -> QPixmap:
     result = QPixmap(size * 2, size * 2)
     result.setDevicePixelRatio(2)

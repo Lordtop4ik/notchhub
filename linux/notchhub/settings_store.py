@@ -30,7 +30,20 @@ def autostart_desktop_path() -> Path:
 
 @dataclass
 class NotchSettings:
+    language: str = "en"
     updates: bool = True
+    auto_download: bool = False
+    dual_drop: bool = False
+    enable_nook: bool = True
+    widget_mirror: bool = False
+    snappy: bool = False
+    width_offset: int = 0
+    content_padding: int = 16
+    song_preview: bool = True
+    volume_step: float = 6.25
+    brightness_step: float = 6.25
+    brightness_hud: bool = True
+    brightness_all: bool = False
     crashes: bool = True
     analytics: bool = True
     reviewed: bool = False
@@ -40,7 +53,14 @@ class NotchSettings:
     hover_open_delay_ms: int = 160
     auto_open_tray_on_files: bool = True
     top_offset_px: int = 0  # 0 = top edge overlay; 32 = below GNOME top bar
-    visualizer_style: str = "bars"  # bars | wave | spectrograph | circle
+    player_style: str = "classic"
+    artwork_corner_radius: int = 5
+    accent_theme: str = "Blue"
+    live_music: bool = True
+    live_timer: bool = True
+    live_tray_badge: bool = True
+    show_volume_hud: bool = True
+    visualizer_style: str = "spectrograph"  # bars | wave | spectrograph | circle
     colored_visualizer: bool = True
     glass_opacity: float = 1.0
     ambient_glow: bool = False
@@ -100,7 +120,7 @@ class SettingsStore:
 
     def reset(self) -> None:
         old = self.settings
-        self.settings = NotchSettings(updates=old.updates, crashes=old.crashes, analytics=old.analytics, reviewed=old.reviewed,
+        self.settings = NotchSettings(updates=old.updates, auto_download=old.auto_download, crashes=old.crashes, analytics=old.analytics, reviewed=old.reviewed,
                                       last_version=old.last_version)
         self.save()
 

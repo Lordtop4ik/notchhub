@@ -73,14 +73,20 @@ class TestManagers(unittest.TestCase):
     def test_timer_countdown_and_callback(self) -> None:
         fired = []
         tm = TimerManager(on_finished=lambda: fired.append(True))
-        tm.set_duration(10)
-        tm.toggle()
-        self.assertEqual(tm.formatted, "00:10")
+        tm.start(3601)
+        paused = tm.primary
+        paused.running = False
+        tm.start(10)
+        self.assertEqual(tm.primary.formatted, "00:10")
         for _ in range(9):
             self.assertFalse(tm.tick())
         self.assertTrue(tm.tick())
         self.assertEqual(fired, [True])
-        self.assertFalse(tm.running)
+        self.assertIs(tm.primary, paused)
+        self.assertEqual(paused.formatted, "01:00:01")
+        paused.running = True
+        tm.tick()
+        self.assertEqual(paused.formatted, "01:00:00")
 
     def test_file_tray_copy_and_remove(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +107,31 @@ class TestManagers(unittest.TestCase):
             mgr2.remove_ids({mgr2.items[0].id})
             self.assertEqual(len(mgr2.items), 0)
             self.assertFalse(Path(added[0].path).exists())
+
+    def test_simultaneous_downloads_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ("a.part", "b.crdownload"):
+                (folder / name).write_bytes(b"test")
+            monitor = DownloadMonitor(folder)
+            status = monitor.poll()
+            self.assertEqual((status.count, status.size_bytes), (2, 8))
+            (folder / "a.part").rename(folder / "a")
+            (folder / "b.crdownload").unlink()
+            self.assertEqual(monitor.poll().completed, 1)
+            self.assertEqual(monitor.poll().completed, 0)
+
+    def test_adjustment_steps(self):
+        hud = SystemHUDMonitor()
+        hud._has_wpctl = hud._has_brightnessctl = True
+        self.assertEqual(hud.adjustment(False, -6.25)[-1], "6.25%-")
+        self.assertEqual(hud.adjustment(True, 1.5)[-1], "+2%")
+        with tempfile.TemporaryDirectory() as tmp:
+            panel = Path(tmp) / "panel"
+            panel.mkdir()
+            (panel / "brightness").write_text("55")
+            (panel / "max_brightness").write_text("100")
+            self.assertEqual(hud.read_brightness(Path(tmp)), 55)
 
     def test_downloads_monitor_and_hud(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,6 +175,20 @@ class TestManagers(unittest.TestCase):
                 friendly_player_name("org.mpris.MediaPlayer2.firefox.instance_1_42", "Zen Browser"),
                 "Zen Browser",
             )
+
+    def test_music_source_for_visualizer(self):
+        ctrl = MprisController()
+        browser = "org.mpris.MediaPlayer2.firefox"
+        youtube = _parse_gdbus_metadata("{'xesam:url': <'https://music.youtube.com/watch?v=abc'>}")
+        for bus, meta, source in (
+            (browser, youtube, "youtube"),
+            (browser, {"mpris:artUrl": "https://i.ytimg.com/vi/abc/hq.jpg"}, "youtube"),
+            (browser, {"xesam:url": "https://open.spotify.com/track/1"}, "spotify"),
+            ("org.mpris.MediaPlayer2.spotify", {}, "spotify"),
+            (browser, {"xesam:url": "https://notyoutube.com/watch"}, ""),
+        ):
+            with self.subTest(bus=bus, meta=meta):
+                self.assertEqual(ctrl._build_state(bus, "", "Playing", meta, 0).source, source)
 
     def test_mpris_live_stream_and_gdbus_parser(self) -> None:
         ctrl = MprisController()

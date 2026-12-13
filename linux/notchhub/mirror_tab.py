@@ -43,6 +43,12 @@ class MirrorTabWidget(QWidget):
         )
         lay.addWidget(self._preview, 0, Qt.AlignmentFlag.AlignCenter)
 
+    def showEvent(self, event):
+        self.start_camera()
+
+    def hideEvent(self, event):
+        self.stop_camera()
+
     def start_camera(self) -> None:
         if self._running:
             return
@@ -76,15 +82,16 @@ class MirrorTabWidget(QWidget):
                 self._camera.stop()
         except Exception:
             pass
-        self._camera = None
-        self._session = None
-        self._sink = None
+        self._session.deleteLater()
+        self._sink.deleteLater()
+        self._camera.deleteLater()
+        self._camera = self._session = self._sink = None
         self._running = False
         self._preview.setPixmap(QPixmap())
         self._preview.setText("Camera Off")
 
     def _on_frame(self, frame: "QVideoFrame") -> None:
-        if not frame.isValid():
+        if not self._running or not frame.isValid():
             return
         img: QImage = frame.toImage()
         if img.isNull():

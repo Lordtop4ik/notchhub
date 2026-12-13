@@ -68,6 +68,45 @@ class UpdateTests(unittest.TestCase):
         updater._finished(0, QProcess.ExitStatus.NormalExit)
         self.assertTrue(updater.installed)
 
+    def test_daily_download_waits_for_explicit_install(self):
+        self.store.settings.updates = self.store.settings.auto_download = True
+        updater = self.updater
+        updater.check()
+        updater._get.call_args.args[-1](json.dumps([self.release]).encode())
+        updater._get.call_args.args[-1](self.data)
+        self.assertFalse(updater.busy)
+        updater._process.start.assert_not_called()
+        updater.check()
+        self.assertEqual(updater._get.call_count, 2)
+        updater.install_or_restart()
+        self.assertEqual(updater._get.call_count, 2)
+        updater._process.start.assert_called_once()
+        updater._finished(0, QProcess.ExitStatus.NormalExit)
+
+    def test_language_preserves_player_values_and_note_styles(self):
+        from notchhub.notch_window import NotchWindow
+        from notchhub.managers import NotesManager
+        window = NotchWindow(self.store)
+        self.addCleanup(window.close)
+        window.open_settings()
+        dialog = window._settings_dialog
+        dialog._player_style.setCurrentText("Vinyl")
+        dialog._language.setCurrentIndex(1)
+        self.assertEqual(dialog._player_style.currentText(), "Винил")
+        self.assertEqual(SettingsStore().settings.player_style, "vinyl")
+        nook = window._nook_tab
+        nook._note_edit.setPlainText("Первый")
+        nook._formats["bold"].click()
+        nook._switch_note(0)
+        nook._note_edit.setPlainText("Второй")
+        nook._switch_note(1)
+        self.assertEqual(nook._note_edit.toPlainText(), "Первый")
+        self.assertTrue(NotesManager().notes[1].bold)
+        dialog._activities["enable_nook"].click()
+        self.assertEqual(window._active_tab, 1)
+        self.assertTrue(window._tab_buttons[0].isHidden())
+        dialog.close()
+
     def test_reject_unverified_or_mismatched_asset(self):
         from notchhub.updater import find_update
         for changes in ({"digest": None}, {"size": 0}, {"state": "pending"}):

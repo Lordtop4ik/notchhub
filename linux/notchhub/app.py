@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from . import __app_name__, __version__
 from .notch_window import NotchWindow
 from .diagnostics import Diagnostics
+from .localization import tr
 from .settings_store import SettingsStore
+from .settings_dialog import welcome
 
 
 def _make_tray_icon() -> QIcon:
@@ -67,6 +69,8 @@ def main() -> int:
 
     store = SettingsStore()
     first = not store.settings.reviewed
+    if first and not welcome(store.settings):
+        return 0
     tray = QSystemTrayIcon(_make_tray_icon(), app)
     diagnostics = Diagnostics(store, tray)
     diagnostics.install()
@@ -115,6 +119,15 @@ def main() -> int:
     menu.addSeparator()
     menu.addAction(quit_act)
 
+    actions = [(action, action.text()) for action in menu.actions() if not action.isSeparator()]
+
+    def refresh_menu():
+        for action, text in actions:
+            action.setText(tr(text, store.settings.language))
+        nook_act.setVisible(store.settings.enable_nook)
+
+    refresh_menu()
+    window.settings_applied.connect(refresh_menu)
     tray.setContextMenu(menu)
     tray.messageClicked.connect(lambda: window.show_updates() if diagnostics.updater.version else window.open_settings())
     tray.activated.connect(
@@ -123,10 +136,6 @@ def main() -> int:
         else None
     )
     tray.show()
-    if first:
-        tray.showMessage("NotchHub", "Daily update checks, crash reports and analytics are on by default. "
-                         "Change these options in Settings → General.")
-
     return app.exec()
 
 

@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QLocale, QProcess, QTime, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
@@ -26,11 +26,15 @@ from PyQt6.QtWidgets import (
     QStyle,
     QStyleOptionSlider,
     QTextEdit,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from .appearance import rounded_cover, set_symbol
+from .appearance import music_accent, rounded_cover, set_symbol
+from .vinyl import VinylWidget
+from .localization import tr
+from .mirror_tab import MirrorTabWidget
 from .managers import NOTE_COLORS, NotesManager, TasksManager, TimerManager
 from .settings_store import NotchSettings
 from .system_linux import MediaState, MprisController
@@ -96,6 +100,7 @@ class _SeekSlider(QSlider):
 class NookTabWidget(QWidget):
     """Horizontal scrollable strip of NotchHub Nook widgets."""
 
+    cover_changed = pyqtSignal(QPixmap)
     editing_changed = pyqtSignal(bool)
     open_tray_requested = pyqtSignal()
 
@@ -108,12 +113,16 @@ class NookTabWidget(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._language = "en"
+        self._titles = []
         self._mpris = mpris
         self._notes = notes
         self._tasks = tasks
         self._timer = timer
         self._net = QNetworkAccessManager(self)
         self._current_art_url = ""
+        self._accent_theme = "Blue"
+        self._source = ""
         self._art_retry_at = None
         self._seek_track = None
         self._duration = 0
@@ -146,6 +155,9 @@ class NookTabWidget(QWidget):
 
         # Build modular cards
         self._music_card = self._build_music_card()
+        self._mirror_card = MirrorTabWidget()
+        self._mirror_card.setFixedSize(168, 168)
+        self._mirror_card.hide()
         self._calendar_card = self._build_calendar_card()
         self._timer_card = self._build_timer_card()
         self._notes_card = self._build_notes_card()
@@ -155,6 +167,7 @@ class NookTabWidget(QWidget):
 
         for card in (
             self._music_card,
+            self._mirror_card,
             self._calendar_card,
             self._timer_card,
             self._notes_card,
@@ -179,28 +192,53 @@ class NookTabWidget(QWidget):
     # Settings application
     # ------------------------------------------------------------------
     def apply_settings(self, s: NotchSettings, available_width: int = 478) -> None:
-        if self._clipboard_enabled != s.widget_clipboard:
-            self._clipboard_enabled = s.widget_clipboard
+        if self._language != s.language:
+            self._language = s.language
+            self._query_date = None
+            for widget, title in self._titles:
+                widget.setText(tr(title, s.language))
+            self._note_edit.setPlaceholderText(tr("Jot something down…", s.language))
+            self._task_input.setPlaceholderText(tr("Add a task…", s.language))
+            if not self._timer.items:
+                self._timers.itemAt(0).widget().setText(tr("Choose a duration and press +", s.language))
+        clipboard = s.enable_nook and s.widget_clipboard
+        if self._clipboard_enabled != clipboard:
+            self._clipboard_enabled = clipboard
             cb = QApplication.clipboard()
-            if s.widget_clipboard:
+            if clipboard:
                 cb.dataChanged.connect(self._on_clipboard_changed)
                 self._on_clipboard_changed()
             else:
                 cb.dataChanged.disconnect(self._on_clipboard_changed)
                 self._clear_clipboard()
+        self._accent_theme = s.accent_theme
+        self._vinyl.accent = music_accent(self._source, s.accent_theme)
+        self._vinyl.setVisible(s.player_style == "vinyl")
+        self._art_label.setVisible(s.player_style != "vinyl")
         self._glow_enabled = s.ambient_glow
         self._update_glow()
         self._scrubber.setVisible(s.show_track_progress)
         self._elapsed.setVisible(s.show_track_progress)
         self._remaining.setVisible(s.show_track_progress)
         self._music_card.setVisible(s.widget_music)
-        self._calendar_card.setVisible(s.widget_calendar)
+        self._mirror_card.setVisible(s.enable_nook and s.widget_mirror)
+        self._calendar_card.setVisible(s.widget_calendar and s.enable_nook)
+        if s.widget_calendar and s.enable_nook:
+            self.update_clock()
+        else:
+            self._query_date = None
+            if self._calendar_process:
+                process = self._calendar_process
+                self._calendar_process = None
+                process.kill()
+            self._agenda.clear()
+            self._agenda.setToolTip("")
         self._timer_card.setVisible(s.widget_timer)
         self._notes_card.setVisible(s.widget_notes)
         self._tasks_card.setVisible(s.widget_tasks)
         self._clipboard_card.setVisible(s.widget_clipboard)
         self._actions_card.setVisible(s.widget_actions)
-        others = any((s.widget_calendar, s.widget_timer, s.widget_notes, s.widget_tasks,
+        others = any((s.widget_mirror, s.widget_calendar, s.widget_timer, s.widget_notes, s.widget_tasks,
                       s.widget_clipboard, s.widget_actions))
         self._music_card.setFixedWidth(266 if others else max(266, min(available_width, 478)))
         self._empty.setVisible(not (others or s.widget_music))
@@ -220,9 +258,15 @@ class NookTabWidget(QWidget):
         top = QHBoxLayout()
         top.setSpacing(10)
 
-        artwork = QWidget()
+        artwork = QPushButton()
         artwork.setFixedSize(84, 84)
+        artwork.setStyleSheet("background: transparent; border: none;")
+        artwork.setCursor(Qt.CursorShape.PointingHandCursor)
+        artwork.setToolTip("Show player")
+        artwork.setAccessibleName("Show player")
+        artwork.clicked.connect(lambda: self._mpris.raise_player())
         self._halo = QLabel(artwork)
+        self._halo.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._halo.setGeometry(7, 7, 70, 70)
         self._halo.setScaledContents(True)
         self._halo.setStyleSheet("background: transparent; border: none;")
@@ -231,6 +275,7 @@ class NookTabWidget(QWidget):
         self._halo.setGraphicsEffect(blur)
         self._halo.hide()
         self._art_label = QLabel("♪", artwork)
+        self._art_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._art_label.move(8, 8)
         self._art_label.setFixedSize(68, 68)
         self._art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -238,14 +283,16 @@ class NookTabWidget(QWidget):
             "background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #348875,stop:1 #263140); "
             "color: white; border-radius: 14px; font-size: 30px; border: none;"
         )
+        self._vinyl = VinylWidget(artwork)
+        self._vinyl.setGeometry(0, 7, 84, 70)
         top.addWidget(artwork)
 
         meta = QVBoxLayout()
         meta.setSpacing(3)
         meta.addStretch()
-        self._track_title = QLabel("Nothing Playing")
+        self._track_title = QLabel(tr("Nothing Playing", self._language))
         self._track_title.setStyleSheet("color: white; font-size: 15px; font-weight: 600;")
-        self._track_artist = QLabel("Start music in a player")
+        self._track_artist = QLabel(tr("Start music in a player", self._language))
         self._track_artist.setStyleSheet("color: #b8b8c0; font-size: 12px;")
         for label in (self._track_title, self._track_artist):
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -265,6 +312,9 @@ class NookTabWidget(QWidget):
                 "QPushButton:pressed { background: rgba(255,255,255,45); }"
             )
             set_symbol(button, symbol, 19 if symbol == "play" else 16)
+            if symbol != "play":
+                direction = -1 if symbol == "previous" else 1
+                button.clicked.connect(lambda _, d=direction: self._vinyl.skip(d))
             button.clicked.connect(action)
             controls.addWidget(button)
             if symbol == "play":
@@ -331,8 +381,8 @@ class NookTabWidget(QWidget):
             set_symbol(self._play_btn, "pause" if playing else "play", 19)
             self._playing = playing
         width = self._music_card.width() - 128
-        title = (state.title or "Unknown Track") if state.active else "Nothing Playing"
-        artist = (state.artist or state.album or "Unknown Artist") if state.active else "Start music in a player"
+        title = (state.title or tr("Unknown Track", self._language)) if state.active else tr("Nothing Playing", self._language)
+        artist = (state.artist or state.album or tr("Unknown Artist", self._language)) if state.active else tr("Start music in a player", self._language)
         for label, text in ((self._track_title, title), (self._track_artist, artist)):
             label.setToolTip(text)
             label.setText(label.fontMetrics().elidedText(" ".join(text.split()), Qt.TextElideMode.ElideRight, width))
@@ -355,6 +405,9 @@ class NookTabWidget(QWidget):
         if not self._scrubber.isSliderDown():
             self._scrubber.setValue(1000 if state.is_live else int(state.progress * 1000))
             self._show_time(min(self._duration, max(0, state.position_us // 1_000_000)))
+        self._source = state.source
+        self._vinyl.accent = music_accent(state.source, self._accent_theme)
+        self._vinyl.set_media(state)
         self._load_art(state.art_url if state.active else "")
         self._update_glow()
 
@@ -366,6 +419,8 @@ class NookTabWidget(QWidget):
             return
         self._current_art_url = url
         self._art_retry_at = None
+        self._vinyl.set_cover(QPixmap())
+        self.cover_changed.emit(QPixmap())
         self._halo.clear()
         self._art_label.setText("♪")
         if not url:
@@ -398,6 +453,8 @@ class NookTabWidget(QWidget):
             reply.deleteLater()
 
     def _set_art_pixmap(self, pm: QPixmap) -> None:
+        self._vinyl.set_cover(pm)
+        self.cover_changed.emit(pm)
         scaled = rounded_cover(pm, self._art_label.width(), 14)
         self._halo.setPixmap(scaled)
         self._update_glow()
@@ -421,27 +478,71 @@ class NookTabWidget(QWidget):
 
         self._week_row = QHBoxLayout()
         self._week_row.setSpacing(3)
-        self._week_labels: list[QLabel] = []
-        for _ in range(7):
-            lbl = QLabel()
-            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._week_labels = []
+        self._selected_date = None
+        self._calendar_day = None
+        for index in range(7):
+            lbl = QPushButton()
+            lbl.clicked.connect(lambda _, i=index: self._select_day(i))
             lbl.setFixedSize(20, 32)
             self._week_labels.append(lbl)
             self._week_row.addWidget(lbl)
         lay.addLayout(self._week_row)
-        lay.addStretch(1)
-        self.update_clock()
+        self._agenda = QLabel()
+        self._agenda.setTextFormat(Qt.TextFormat.PlainText)
+        self._agenda.setStyleSheet("color:#b7b7bf; font-size:11px;")
+        self._agenda.setWordWrap(True)
+        lay.addWidget(self._agenda, 1)
+        self._calendar_process = None
+        self._query_date = None
         return card
+
+    def _select_day(self, index):
+        today = datetime.date.today()
+        self._selected_date = today + datetime.timedelta(days=index - today.weekday())
+        self.update_clock()
+
+    def _load_events(self):
+        if self._calendar_process:
+            self._calendar_process.kill()
+        process = QProcess(self)
+        self._calendar_process = process
+
+        def loaded(code, status):
+            if self._calendar_process is process and not self._calendar_card.isHidden():
+                text = bytes(process.readAllStandardOutput()).decode(errors="replace").strip()
+                empty = tr("Calendar unavailable" if code else "No events", self._language)
+                self._agenda.setText(empty if code else text or empty)
+                self._agenda.setToolTip(self._agenda.text())
+                self._calendar_process = None
+            process.deleteLater()
+
+        process.finished.connect(loaded)
+        process.errorOccurred.connect(
+            lambda error: loaded(1, None) if error == QProcess.ProcessError.FailedToStart else None)
+        day = self._selected_date.isoformat()
+        process.start("khal", ["list", "--day-format", "", "--format", "{start-time} {title}", day, "1d"])
 
     def update_clock(self) -> None:
         now = datetime.datetime.now()
         self._clock_label.setText(now.strftime("%H:%M"))
-        self._date_label.setText(now.strftime("%A, %d %b"))
+        if self._calendar_day != now.date():
+            self._calendar_day = self._selected_date = now.date()
+        locale = QLocale(self._language)
+        self._date_label.setText(locale.toString(self._selected_date, "dddd, d MMM"))
+        if not self._calendar_card.isHidden() and self._selected_date != self._query_date:
+            self._query_date = self._selected_date
+            self._agenda.clear()
+            self._agenda.setToolTip("")
+            if shutil.which("khal"):
+                self._load_events()
+            else:
+                self._agenda.setText(tr("Configure khal for events", self._language))
         monday = now.date() - datetime.timedelta(days=now.weekday())
-        days = ["M", "T", "W", "T", "F", "S", "S"]
+        days = "ПВСЧПСВ" if self._language == "ru" else "MTWTFSS"
         for i, lbl in enumerate(self._week_labels):
             d = monday + datetime.timedelta(days=i)
-            is_today = d == now.date()
+            is_today = d == self._selected_date
             lbl.setText(f"{days[i]}\n{d.day}")
             if is_today:
                 lbl.setStyleSheet(
@@ -456,81 +557,101 @@ class NookTabWidget(QWidget):
     # 3. Timer Card
     # ------------------------------------------------------------------
     def _build_timer_card(self) -> QFrame:
-        card = _make_card(168)
+        card = _make_card(212)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(6)
-
-        hdr = QLabel("Timer")
-        hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
-        lay.addWidget(hdr)
-
-        self._timer_display = QLabel(self._timer.formatted)
-        self._timer_display.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._timer_display.setStyleSheet("color: #ffffff; font-size: 26px; font-weight: 700; border: none;")
-        lay.addWidget(self._timer_display)
-
-        presets = QHBoxLayout()
-        presets.setSpacing(4)
-        for label, secs in (("1m", 60), ("5m", 300), ("15m", 900)):
-            b = QPushButton(label)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setStyleSheet(
-                "QPushButton { background: #18181c; color: #d1d1d6; border: none; border-radius: 6px; padding: 3px 6px; font-size: 10px; }"
-                "QPushButton:hover { background: #2c2c32; }"
-            )
-            b.clicked.connect(lambda _, s=secs: self._set_timer_preset(s))
-            presets.addWidget(b)
-        lay.addLayout(presets)
-
-        btns = QHBoxLayout()
-        btns.setSpacing(6)
-        self._timer_start_btn = QPushButton("Start")
-        self._timer_start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._timer_start_btn.setStyleSheet(
-            "QPushButton { background: #30d158; color: #000000; font-weight: 600; border: none; border-radius: 7px; padding: 5px; font-size: 11px; }"
-            "QPushButton:hover { background: #4cd964; }"
-        )
-        self._timer_start_btn.clicked.connect(self._toggle_timer)
-        reset_btn = _icon_btn("↺", "Reset", 26)
-        reset_btn.clicked.connect(self._reset_timer)
-        btns.addWidget(self._timer_start_btn, 1)
-        btns.addWidget(reset_btn)
-        lay.addLayout(btns)
+        lay.setContentsMargins(10, 10, 10, 10)
+        picker = QHBoxLayout()
+        self._duration_picker = QTimeEdit(QTime(0, 5))
+        self._duration_picker.setDisplayFormat("HH:mm:ss")
+        self._duration_picker.setStyleSheet("background: #29292e; color: white; border-radius: 6px; padding: 4px;")
+        picker.addWidget(self._duration_picker, 1)
+        for label, seconds in (("1m", 60), ("5m", 300), ("+", 0)):
+            button = _icon_btn(label, "Start timer", 26)
+            button.clicked.connect(lambda _, n=seconds: self._start_timer(n))
+            picker.addWidget(button)
+        lay.addLayout(picker)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("background: transparent; border: none;")
+        container = QWidget()
+        self._timers = QVBoxLayout(container)
+        self._timers.setContentsMargins(0, 0, 0, 0)
+        self._timers.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._timer_labels = {}
+        scroll.setWidget(container)
+        lay.addWidget(scroll)
+        self.update_timer_display()
         return card
 
-    def _set_timer_preset(self, seconds: int) -> None:
-        self._timer.set_duration(seconds)
+    def _start_timer(self, seconds):
+        self._timer.start(seconds or QTime(0, 0).secsTo(self._duration_picker.time()))
         self.update_timer_display()
 
-    def _toggle_timer(self) -> None:
-        self._timer.toggle()
-        self.update_timer_display()
+    def _change_timer(self, timer, remove):
+        if timer in self._timer.items:
+            if remove:
+                self._timer.items.remove(timer)
+            else:
+                timer.running = not timer.running
+            self.update_timer_display()
 
-    def _reset_timer(self) -> None:
-        self._timer.reset()
-        self.update_timer_display()
-
-    def update_timer_display(self) -> None:
-        self._timer_display.setText(self._timer.formatted)
-        self._timer_start_btn.setText("Pause" if self._timer.running else "Start")
+    def update_timer_display(self):
+        if list(self._timer_labels) != self._timer.items or not self._timers.count():
+            while self._timers.count():
+                row = self._timers.takeAt(0).widget()
+                row.hide()
+                row.deleteLater()
+            self._timer_labels.clear()
+            if not self._timer.items:
+                hint = QLabel(tr("Choose a duration and press +", self._language))
+                hint.setStyleSheet("color: #acacb4; font-size: 11px;")
+                hint.setWordWrap(True)
+                self._timers.addWidget(hint)
+            for timer in self._timer.items:
+                row = QWidget()
+                layout = QHBoxLayout(row)
+                layout.setContentsMargins(0, 0, 0, 0)
+                label = QLabel()
+                label.setStyleSheet("font-size: 17px; color: white;")
+                pause = _icon_btn("", "Pause / Resume", 25)
+                remove = _icon_btn("×", "Remove", 25)
+                pause.clicked.connect(lambda _, t=timer: self._change_timer(t, False))
+                remove.clicked.connect(lambda _, t=timer: self._change_timer(t, True))
+                layout.addWidget(label, 1)
+                layout.addWidget(pause)
+                layout.addWidget(remove)
+                self._timers.addWidget(row)
+                self._timer_labels[timer] = label, pause
+        for timer, (label, pause) in self._timer_labels.items():
+            label.setText(timer.formatted)
+            pause.setText("Ⅱ" if timer.running else "▶")
 
     # ------------------------------------------------------------------
     # 4. Quick Notes Card
     # ------------------------------------------------------------------
     def _build_notes_card(self) -> QFrame:
-        card = _make_card(205)
+        card = _make_card(232)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(13, 12, 13, 12)
         lay.setSpacing(6)
 
         hdr = QHBoxLayout()
-        lbl = QLabel("Quick Note")
+        lbl = QLabel("Notes")
+        self._titles.append((lbl, "Notes"))
         lbl.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         hdr.addWidget(lbl)
         hdr.addStretch(1)
 
         self._active_note_id = self._notes.notes[0].id
+        self._note_index = QLabel()
+        self._note_index.setStyleSheet("color: #b7b7bf; font-size: 10px;")
+        for text, action in (("‹", -1), ("›", 1), ("+", 0)):
+            if action == 1:
+                hdr.addWidget(self._note_index)
+            button = _icon_btn(text, "New note" if not action else "Switch note", 19)
+            button.clicked.connect(lambda _, delta=action: self._switch_note(delta))
+            hdr.addWidget(button)
+        hdr.setSpacing(3)
         for color in NOTE_COLORS[:4]:
             dot = QPushButton()
             dot.setFixedSize(12, 12)
@@ -540,21 +661,65 @@ class NookTabWidget(QWidget):
             hdr.addWidget(dot)
         lay.addLayout(hdr)
 
+        formats = QHBoxLayout()
+        self._formats = {}
+        for label, style in (("B", "bold"), ("I", "italic"), ("U", "underline")):
+            button = _icon_btn(label, style.title(), 20)
+            button.setCheckable(True)
+            button.setStyleSheet("QPushButton {color:white; border-radius:4px;} QPushButton:checked {background:#378271;}")
+            button.clicked.connect(lambda checked, key=style: self._format_note(key, checked))
+            self._formats[style] = button
+            formats.addWidget(button)
+        formats.addStretch()
+        lay.addLayout(formats)
         self._note_edit = QTextEdit()
+        self._note_edit.setAcceptRichText(False)
         self._note_edit.setPlaceholderText("Jot something down…")
         self._note_edit.setPlainText(self._notes.notes[0].text)
         self._apply_note_accent(self._notes.notes[0].color)
+        self._sync_format(self._notes.notes[0])
         self._note_edit.textChanged.connect(self._on_note_changed)
         self._note_edit.focusInEvent = self._wrap_focus(self._note_edit.focusInEvent, True)
         self._note_edit.focusOutEvent = self._wrap_focus(self._note_edit.focusOutEvent, False)
         lay.addWidget(self._note_edit, 1)
+        self._note_index.setText(f"1/{len(self._notes.notes)}")
         return card
+
+    def _switch_note(self, delta):
+        notes = self._notes.notes
+        current = next(i for i, note in enumerate(notes) if note.id == self._active_note_id)
+        if not delta:
+            self._notes.add_note()
+        index = (current + delta) % len(notes) if delta else 0
+        note = notes[index]
+        self._active_note_id = note.id
+        self._note_edit.blockSignals(True)
+        self._note_edit.setPlainText(note.text)
+        self._note_edit.blockSignals(False)
+        self._apply_note_accent(note.color)
+        self._sync_format(note)
+        self._note_index.setText(f"{index + 1}/{len(notes)}")
 
     def _wrap_focus(self, orig: Callable, entering: bool) -> Callable:
         def handler(event) -> None:
             self.editing_changed.emit(entering)
             orig(event)
         return handler
+
+    def _format_note(self, style, checked):
+        note = next(n for n in self._notes.notes if n.id == self._active_note_id)
+        setattr(note, style, checked)
+        self._notes.save()
+        self._sync_format(note)
+
+    def _sync_format(self, note):
+        font = self._note_edit.font()
+        font.setBold(note.bold)
+        font.setItalic(note.italic)
+        font.setUnderline(note.underline)
+        self._note_edit.setFont(font)
+        for key, button in self._formats.items():
+            button.setChecked(getattr(note, key))
 
     def _apply_note_accent(self, color: str) -> None:
         self._note_edit.setStyleSheet(
@@ -579,6 +744,7 @@ class NookTabWidget(QWidget):
         lay.setSpacing(5)
 
         hdr = QLabel("Tasks")
+        self._titles.append((hdr, "Tasks"))
         hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         lay.addWidget(hdr)
 
@@ -661,8 +827,10 @@ class NookTabWidget(QWidget):
 
         hdr_row = QHBoxLayout()
         hdr = QLabel("Clipboard")
+        self._titles.append((hdr, "Clipboard"))
         hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         clear_btn = QPushButton("Clear")
+        self._titles.append((clear_btn, "Clear"))
         clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_btn.setStyleSheet(
             "QPushButton { background: transparent; color: #aaaab2; border: none; font-size: 10px; }"
@@ -704,7 +872,7 @@ class NookTabWidget(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         if not self._clipboard_items:
-            empty = QLabel("Copy text to see history")
+            empty = QLabel(tr("Copy text to see history", self._language))
             empty.setStyleSheet("color: #aaaab2; font-size: 12px; border: none;")
             self._cb_layout.addWidget(empty)
             return
@@ -733,6 +901,7 @@ class NookTabWidget(QWidget):
         lay.setSpacing(6)
 
         hdr = QLabel("Quick Actions")
+        self._titles.append((hdr, "Quick Actions"))
         hdr.setStyleSheet("color: #f3f3f6; font-size: 13px; font-weight: 600; border: none;")
         lay.addWidget(hdr)
 
@@ -748,6 +917,7 @@ class NookTabWidget(QWidget):
                 "border-radius: 8px; padding: 7px 9px; font-size: 11px; }"
                 "QPushButton:hover { background: #282830; }"
             )
+            self._titles.append((b, label))
             b.clicked.connect(cb)
             lay.addWidget(b)
         lay.addStretch(1)

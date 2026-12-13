@@ -94,7 +94,8 @@ class Diagnostics:
                 self.event(key)
         if not old["updates"] and s.updates:
             self.updater.check()
-        if not s.updates and self.updater.automatic_reply is not None:
+        cancel_download = old["auto_download"] and not s.auto_download and self.updater.version
+        if (not s.updates or cancel_download) and self.updater.automatic_reply is not None:
             self.updater.automatic_reply.abort()
 
     def event(self, name):
