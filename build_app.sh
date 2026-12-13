@@ -45,9 +45,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.3</string>
+    <string>1.0.4</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>SUFeedURL</key>
     <string>https://github.com/Lordtop4ik/notchhub/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>

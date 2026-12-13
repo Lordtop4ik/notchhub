@@ -80,3 +80,36 @@ import Testing
     let album = YandexTrack(title: track.title, artist: "", duration: 0, albumID: "29876230")
     #expect(album.matchedCover(in: [original, remix])?.path == "/remix/400x400")
 }
+
+@Test func yandexUsesExactCreditsForAlternateRuntimeButPrefersTimedRelease() {
+    let track = YandexTrack(title: "Around The World", artist: "Daft Punk", duration: 240, albumID: nil)
+    var release: [String: Any] = [
+        "title": "Around the World", "artists": [["name": "Daft Punk"]], "durationMs": 429530,
+        "coverUri": "avatars.yandex.net/album/%%"
+    ]
+    #expect(track.matchedCover(in: [release])?.path == "/album/400x400")
+    var edit = release
+    edit["durationMs"] = 240100
+    edit["coverUri"] = "avatars.yandex.net/edit/%%"
+    #expect(track.matchedCover(in: [release, edit])?.path == "/edit/400x400")
+    release["version"] = "RAW Dub"
+    #expect(track.matchedCover(in: [release]) == nil)
+    release["version"] = nil
+    release["artists"] = [["name": "Daft Punk"], ["name": "Other"]]
+    #expect(track.matchedCover(in: [release]) == nil)
+}
+
+@Test func soundtrackMatchesLocalizedVersionAndBandWithComma() {
+    let track = YandexTrack(title: "Boogie Wonderland from \"Intouchables\"",
+                            artist: "Earth, Wind & Fire", duration: 198, albumID: nil)
+    #expect(track.searchTitle == "Boogie Wonderland")
+    var song: [String: Any] = [
+        "title": "Boogie Wonderland", "version": "из фильма «1+1»", "durationMs": 198290,
+        "artists": [["name": "Earth, Wind & Fire"]], "coverUri": "avatars.yandex.net/movie/%%"
+    ]
+    #expect(track.matchedCover(in: [song])?.path == "/movie/400x400")
+    song["version"] = "from \"Intouchables\""
+    #expect(track.matchedCover(in: [song])?.path == "/movie/400x400")
+    song["artists"] = [["name": "Earth, Wind & Fire Tribute Band"]]
+    #expect(track.matchedCover(in: [song]) == nil)
+}

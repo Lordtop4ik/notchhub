@@ -24,6 +24,10 @@ final class NotchHubApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let systemHUD = SystemHUDMonitor()
 
     static func main() {
+        let arguments = CommandLine.arguments
+        if arguments.count == 3, arguments[1] == "--check-media-owner" {
+            exit(MediaRemoteBridge().ownsSystemSession(arguments[2]) ? 0 : 1)
+        }
         let app = NSApplication.shared
         let delegate = NotchHubApp()
         app.delegate = delegate

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import time
 import shutil
 import subprocess
 from pathlib import Path
@@ -76,6 +77,7 @@ class NookTabWidget(QWidget):
         self._timer = timer
         self._net = QNetworkAccessManager(self)
         self._current_art_url = ""
+        self._art_retry_at = None
         self._seeking = False
         self._clipboard_items: list[str] = []
 
@@ -266,9 +268,10 @@ class NookTabWidget(QWidget):
         self._halo.setVisible(self._glow_enabled and self._playing and not self._halo.pixmap().isNull())
 
     def _load_art(self, url: str) -> None:
-        if url == self._current_art_url:
+        if url == self._current_art_url and (self._art_retry_at is None or time.monotonic() < self._art_retry_at):
             return
         self._current_art_url = url
+        self._art_retry_at = None
         self._halo.clear()
         self._art_label.setText("♪")
         if not url:
@@ -278,9 +281,13 @@ class NookTabWidget(QWidget):
             pm = QPixmap(local_path)
             if not pm.isNull():
                 self._set_art_pixmap(pm)
+            else:
+                self._art_retry_at = time.monotonic() + 8
             return
         if url.startswith(("http://", "https://")):
-            reply = self._net.get(QNetworkRequest(QUrl(url)))
+            request = QNetworkRequest(QUrl(url))
+            request.setTransferTimeout(10000)
+            reply = self._net.get(request)
             reply.finished.connect(lambda r=reply, u=url: self._on_art_downloaded(r, u))
 
     def _on_art_downloaded(self, reply: QNetworkReply, expected_url: str) -> None:
@@ -291,6 +298,8 @@ class NookTabWidget(QWidget):
                 pm = QPixmap()
                 if pm.loadFromData(bytes(reply.readAll())):
                     self._set_art_pixmap(pm)
+                    return
+            self._art_retry_at = time.monotonic() + 8
         finally:
             reply.deleteLater()
 

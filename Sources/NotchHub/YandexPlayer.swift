@@ -88,9 +88,17 @@ struct YandexTrack {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 
+    // The player localizes soundtrack credits separately from the song title.
+    var searchTitle: String {
+        guard let suffix = title.range(of: #"(?i)\s+from\s+["“«]"#, options: .regularExpression)
+        else { return title }
+        return String(title[..<suffix.lowerBound])
+    }
+
     func matchedCover(in results: [[String: Any]]) -> URL? {
         let expected = normalized(title)
         guard !expected.isEmpty else { return nil }
+        let fullArtist = normalized(artist)
         let performers = Set(artist.components(separatedBy: ", ").map(normalized).filter { !$0.isEmpty })
         var best: (score: Int, url: URL)?
         for track in results {
@@ -105,19 +113,27 @@ struct YandexTrack {
             let version = track["version"] as? String ?? ""
             let full = normalized(name + " " + version)
             let artists = track["artists"] as? [[String: Any]] ?? []
-            let names = Set(artists.compactMap { ($0["name"] as? String).map(normalized) })
-            let common = performers.intersection(names).count
+            let credits = artists.compactMap { ($0["name"] as? String).map(normalized) }
+            let names = Set(credits)
+            // A comma can be part of a single band name, e.g. Earth, Wind & Fire.
+            let sameCredits = fullArtist == credits.joined(separator: " ") || performers == names
+            let common = sameCredits ? names.count : performers.intersection(names).count
             guard performers.isEmpty || common > 0 else { continue }
             let seconds = ((track["durationMs"] as? NSNumber)?.doubleValue ?? 0) / 1000
             let timed = duration > 0 && seconds > 0
-            if timed && abs(seconds - duration) > 2 { continue }
+            let durationMatches = timed && abs(seconds - duration) <= 2
             // The desktop player can show "remix" where the catalog lists "(feat. …)".
             let base = normalized(name.components(separatedBy: " (feat.").first ?? name)
             let exact = full == expected
-            guard exact || (timed && common > 0 && !base.isEmpty &&
+            // A radio edit can share the title and credits but have a different runtime.
+            // Only use it as a fallback after checking all duration matches.
+            if timed && !durationMatches {
+                guard exact, !performers.isEmpty, sameCredits else { continue }
+            }
+            guard exact || (durationMatches && common > 0 && !base.isEmpty &&
                             (expected == base || expected.hasPrefix(base + " "))) else { continue }
             guard let url = YandexPlayer.coverURL(track) ?? albums.first.flatMap(YandexPlayer.coverURL) else { continue }
-            let score = (timed ? 100 : 0) + (exact ? 10 : 0) + common
+            let score = (durationMatches ? 100 : 0) + (exact ? 10 : 0) + common
             if score > (best?.score ?? -1) { best = (score, url) }
         }
         return best?.url

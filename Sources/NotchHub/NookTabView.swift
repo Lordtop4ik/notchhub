@@ -26,41 +26,46 @@ struct NookTabView: View {
     var body: some View {
         if hasAnyWidget {
             GeometryReader { geo in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .center, spacing: 20) {
-                        if settings.showMediaWidget {
-                            musicWidget
-                        }
-                        if settings.showMirrorWidget {
-                            InlineMirrorCircleWidget(isNotchExpanded: isNotchExpanded)
-                        }
-                        if settings.showCalendarWidget {
-                            calendarWidget
-                        }
-                        if settings.showNotesWidget {
-                            NotesWidgetView(notes: notes, accentColor: accentColor)
-                        }
-                        if settings.showTimerWidget {
-                            TimerWidgetView(
-                                timerManager: timerManager,
-                                accentColor: accentColor,
-                                onStepFeedback: settings.playFeedback
-                            )
-                        }
-                        if settings.showTasksWidget {
-                            TasksWidgetView(tasks: tasks, accentColor: accentColor)
-                        }
-                        if settings.showClipboardWidget {
-                            ClipboardWidgetView(clipboard: clipboard, accentColor: accentColor)
-                        }
-                        if settings.showShortcutsWidget {
-                            ShortcutsWidgetView(shortcuts: shortcuts, accentColor: accentColor)
-                        }
+                let widgets = HStack(alignment: .center, spacing: 20) {
+                    if settings.showMediaWidget {
+                        musicWidget
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .center)
+                    if settings.showMirrorWidget {
+                        InlineMirrorCircleWidget(isNotchExpanded: isNotchExpanded)
+                    }
+                    if settings.showCalendarWidget {
+                        calendarWidget
+                    }
+                    if settings.showNotesWidget {
+                        NotesWidgetView(notes: notes, accentColor: accentColor)
+                    }
+                    if settings.showTimerWidget {
+                        TimerWidgetView(
+                            timerManager: timerManager,
+                            accentColor: accentColor,
+                            onStepFeedback: settings.playFeedback
+                        )
+                    }
+                    if settings.showTasksWidget {
+                        TasksWidgetView(tasks: tasks, accentColor: accentColor)
+                    }
+                    if settings.showClipboardWidget {
+                        ClipboardWidgetView(clipboard: clipboard, accentColor: accentColor)
+                    }
+                    if settings.showShortcutsWidget {
+                        ShortcutsWidgetView(shortcuts: shortcuts, accentColor: accentColor)
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+
+                ViewThatFits(in: .horizontal) {
+                    widgets.fixedSize(horizontal: true, vertical: false)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        widgets.frame(minHeight: geo.size.height)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {

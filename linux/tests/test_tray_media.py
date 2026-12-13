@@ -63,8 +63,11 @@ class TrayMediaTests(unittest.TestCase):
             for path in files:
                 path.touch()
             tray.add_paths([str(p) for p in files])
-            QTest.qWait(50)
             bar = tray._scroll.horizontalScrollBar()
+            for _ in range(100):
+                if bar.maximum() > 0 and bar.value() == bar.maximum():
+                    break
+                QTest.qWait(10)
             self.assertGreater(bar.maximum(), 0)
             self.assertEqual(bar.value(), bar.maximum())
             QTest.keyClick(tray, Qt.Key.Key_Right)

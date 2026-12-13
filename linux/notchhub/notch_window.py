@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -64,6 +65,7 @@ class NotchWindow(QWidget):
         self._manual_x: int | None = None
         self._media_state = MediaState()
         self._small_art_url = ""
+        self._art_retry_at = None
         self._net = QNetworkAccessManager(self)
 
         # Window flags: frameless, always-on-top (avoid Tool flag so XWayland/Wayland DnD works)
@@ -530,18 +532,23 @@ class NotchWindow(QWidget):
         if not url:
             self._clear_small_art("♪")
             return
-        if url == self._small_art_url:
+        if url == self._small_art_url and (self._art_retry_at is None or time.monotonic() < self._art_retry_at):
             return
         self._clear_small_art("♪")
         self._small_art_url = url
+        self._art_retry_at = None
         if url.startswith("file://") or url.startswith("/"):
             local_path = QUrl(url).toLocalFile() if url.startswith("file://") else url
             pm = QPixmap(local_path)
             if not pm.isNull():
                 self._apply_small_art(pm)
+            else:
+                self._art_retry_at = time.monotonic() + 8
             return
         if url.startswith(("http://", "https://")):
-            reply = self._net.get(QNetworkRequest(QUrl(url)))
+            request = QNetworkRequest(QUrl(url))
+            request.setTransferTimeout(10000)
+            reply = self._net.get(request)
             reply.finished.connect(lambda r=reply, u=url: self._on_small_art(r, u))
 
     def _on_small_art(self, reply: QNetworkReply, expected_url: str) -> None:
@@ -552,6 +559,8 @@ class NotchWindow(QWidget):
                 pm = QPixmap()
                 if pm.loadFromData(bytes(reply.readAll())):
                     self._apply_small_art(pm)
+                    return
+            self._art_retry_at = time.monotonic() + 8
         finally:
             reply.deleteLater()
 

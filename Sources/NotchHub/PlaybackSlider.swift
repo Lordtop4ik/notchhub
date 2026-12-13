@@ -39,7 +39,7 @@ enum PlaybackSlider {
         guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
         var visited = 0
         func search(_ element: AXUIElement, depth: Int) -> AXUIElement? {
-            guard depth <= 22, visited < 1200, !Task.isCancelled else { return nil }
+            guard depth <= 24, visited < 1500, !Task.isCancelled else { return nil }
             visited += 1
             if attribute(element, kAXRoleAttribute) as? String == kAXSliderRole {
                 let label = [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute]
@@ -48,7 +48,7 @@ enum PlaybackSlider {
                 if isTimeline(label: label, maximum: maximum, duration: duration) { return element }
             }
             if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
-                for child in children.reversed().prefix(80) {
+                for child in children.prefix(80).reversed() {
                     if let result = search(child, depth: depth + 1) { return result }
                 }
             }

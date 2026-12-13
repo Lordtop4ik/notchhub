@@ -5,6 +5,13 @@ struct PlaybackFocus {
     private var previous: Set<String> = []
     private(set) var selected: String?
 
+    // WebKit can register a helper as the client on behalf of its host application.
+    static func canSendSystemCommand(to target: String, client: String?, parent: String?) -> Bool {
+        guard !target.isEmpty else { return false }
+        if let parent, !parent.isEmpty { return parent == target }
+        return client == target
+    }
+
     mutating func update(_ active: Set<String>, current: String, frontmost: String?) -> String? {
         // Require two samples for a new stream. Tolerate a single gap between tracks.
         let stable = active.intersection(previous)

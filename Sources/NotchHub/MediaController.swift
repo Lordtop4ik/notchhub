@@ -3,8 +3,6 @@ import ApplicationServices
 import CoreAudio
 import CoreGraphics
 import Foundation
-import IOKit
-import IOKit.hidsystem
 import Observation
 
 enum MediaSource: String, Equatable {
@@ -595,17 +593,19 @@ final class MediaController {
     private func installPlayerRouting() {
         guard mediaKeyTap == nil, AXIsProcessTrusted() else { return }
         mediaKeyTap = MediaKeyTap { [weak self] key in
-            guard let self, self.hasActiveTrack,
-                  self.activeBundleID == Self.yandexID || self.source == .music || self.source == .spotify
+            guard let self, self.hasActiveTrack, !self.activeBundleID.isEmpty,
+                  let command = MediaRemoteBridge.Command(mediaKey: key),
+                  self.source == .music || self.source == .spotify ||
+                  (self.source == .otherApp && (self.duration > 0 || self.isMediaRemoteActive))
             else { return false }
             let target = self.activeBundleID
             Task { @MainActor [weak self] in
                 guard let self, self.activeBundleID == target else { return }
-                switch key {
-                case 16: self.togglePlayPause()
-                case 17, 19: self.nextTrack()
-                case 18, 20: self.previousTrack()
-                default: break
+                NotchLogger.log("Media", "Routing hardware key \(key) to \(target)")
+                switch command {
+                case .togglePlayPause: self.togglePlayPause()
+                case .next: self.nextTrack()
+                case .previous: self.previousTrack()
                 }
             }
             return true
@@ -1118,7 +1118,7 @@ final class MediaController {
                     candidate = await Self.fetchYandexAlbumCover(albumID)
                 case "yandex":
                     guard let yandex else { continue }
-                    candidate = await Self.fetchYandexMusicArtworkURL(query: query, track: yandex)
+                    candidate = await Self.fetchYandexMusicArtworkURL(track: yandex)
                 case "itunes": candidate = await Self.fetchITunesArtworkURL(query: query)
                 default: candidate = await Self.fetchDeezerArtworkURL(query: query)
                 }
@@ -1147,7 +1147,8 @@ final class MediaController {
         return YandexPlayer.coverURL(album)?.absoluteString
     }
 
-    private nonisolated static func fetchYandexMusicArtworkURL(query: String, track: YandexTrack) async -> String? {
+    private nonisolated static func fetchYandexMusicArtworkURL(track: YandexTrack) async -> String? {
+        let query = "\(track.artist) \(track.searchTitle)".trimmingCharacters(in: .whitespaces)
         var comps = URLComponents(string: "https://api.music.yandex.net/search")
         comps?.queryItems = [
             URLQueryItem(name: "type", value: "track"),
@@ -1454,16 +1455,39 @@ final class MediaController {
         pendingSeekFraction = nil
     }
 
+    private func routePlayback(_ action: @escaping @MainActor (Bool) -> Void) {
+        if source == .music || source == .spotify {
+            action(false)
+            return
+        }
+        let target = activeBundleID
+        guard !target.isEmpty else { return }
+        Task { [weak self] in
+            let matches = await MediaRemoteBridge.checkOwner(target)
+            guard let self, self.activeBundleID == target else { return }
+            if !matches { NotchLogger.log("Media", "System session does not match \(target), using app controls") }
+            action(matches)
+        }
+    }
+
     func seek(toFraction fraction: Double) {
+        let song = title
+        routePlayback { [weak self] matches in
+            guard let self, self.title == song else { return }
+            self.seek(toFraction: fraction, system: matches)
+        }
+    }
+
+    private func seek(toFraction fraction: Double, system: Bool) {
         guard duration.isFinite, duration > 0, fraction.isFinite else { return }
         let clamped = min(max(fraction, 0), 1)
         cancelSliderSeek()
         let targetSeconds = clamped * duration
         if source == .music || source == .spotify {
             runAppleScript("tell application \"\(source.rawValue)\" to set player position to \(targetSeconds)")
-        } else if mediaRemote.isAvailable && isMediaRemoteActive {
-            mediaRemote.setElapsedTime(targetSeconds)
-            scheduleMediaRemoteRefresh()
+        } else if system, mediaRemote.setElapsedTime(targetSeconds) {
+            NotchLogger.log("Media", "Seek dispatched via MediaRemote target=\(Int(targetSeconds))")
+            scheduleFastMetadataRefreshes()
         } else if let app = NSRunningApplication.runningApplications(withBundleIdentifier: activeBundleID).first {
             let pid = app.processIdentifier
             let length = duration
@@ -1489,49 +1513,35 @@ final class MediaController {
         } else {
             return
         }
+        lastPlayerPosition = nil
         position = targetSeconds
         seekPendingUntil = Date().addingTimeInterval(1.2)
         lastProgressTick = ProcessInfo.processInfo.systemUptime
     }
 
-    // Never broadcast a failed Yandex command to an unrelated browser session.
-    private func controlYandex(_ kind: YandexButtonKind) -> Bool {
-        guard activeBundleID == Self.yandexID else { return false }
-        guard AXIsProcessTrusted() else { return true }
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.yandexID).first else {
-            resetToIdle()
-            return true
-        }
-        let sent = Self.pressUniversalAXButton(for: app.processIdentifier, kind: kind)
-        if sent && kind == .playPause {
-            applyPlaybackCommand(!isPlaying)
-            manualPauseCooldownUntil = Date().addingTimeInterval(0.6)
-        }
-        NotchLogger.log("Media", "Yandex control \(kind) sent=\(sent)")
-        scheduleFastMetadataRefreshes()
-        return true
+    func togglePlayPause() {
+        routePlayback { [weak self] in self?.togglePlayPause(system: $0) }
     }
 
-    func togglePlayPause() {
-        if controlYandex(.playPause) { return }
+    private func togglePlayPause(system: Bool) {
         let nextPlaying = !isPlaying
-        applyPlaybackCommand(nextPlaying)
-        var method = "hid"
+        let method: String
         if source == .music || source == .spotify {
             method = "applescript(\(source.rawValue))"
             runAppleScript("tell application \"\(source.rawValue)\" to playpause")
+        } else if system, mediaRemote.send(.togglePlayPause) {
+            method = "mediaRemote"
+            scheduleFastMetadataRefreshes()
         } else if source == .otherApp,
-                  let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == activeBundleID }),
+                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: activeBundleID).first,
                   Self.pressUniversalAXButton(for: app.processIdentifier, kind: .playPause) {
             method = "universalAX"
             scheduleFastMetadataRefreshes()
-        } else if mediaRemote.isAvailable && isMediaRemoteActive {
-            method = "mediaRemote"
-            mediaRemote.sendTogglePlayPause()
-            scheduleMediaRemoteRefresh()
         } else {
-            sendSystemMediaKey(16) // NX_KEYTYPE_PLAY
+            NotchLogger.log("Media", "Play/pause skipped: no matching player")
+            return
         }
+        applyPlaybackCommand(nextPlaying)
         NotchLogger.log("Media", "togglePlayPause nextPlaying=\(nextPlaying) source=\(source.rawValue) bundle=\(activeBundleID) method=\(method)")
         if !nextPlaying {
             hasActiveTrack = true
@@ -1543,49 +1553,35 @@ final class MediaController {
         }
     }
 
-    func nextTrack() {
-        vinylSkip = VinylSkip(direction: .forward, fromTrack: vinylTrack)
-        if controlYandex(.next) { return }
-        if source == .music || source == .spotify {
-            runAppleScript("tell application \"\(source.rawValue)\" to next track")
-            scheduleRefresh()
-        } else if source == .otherApp,
-                  let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == activeBundleID }),
-                  Self.pressUniversalAXButton(for: app.processIdentifier, kind: .next) {
-            scheduleFastMetadataRefreshes()
-        } else if mediaRemote.isAvailable && isMediaRemoteActive {
-            mediaRemote.sendNextTrack()
-            scheduleMediaRemoteRefresh()
-        } else {
-            sendSystemMediaKey(17) // NX_KEYTYPE_NEXT
-            scheduleFastMetadataRefreshes()
-        }
+    func nextTrack() { skipTrack(.forward) }
+
+    func previousTrack() { skipTrack(.backward) }
+
+    private func skipTrack(_ direction: VinylDirection) {
+        routePlayback { [weak self] in self?.skipTrack(direction, system: $0) }
     }
 
-    func previousTrack() {
-        vinylSkip = VinylSkip(direction: .backward, fromTrack: vinylTrack)
-        if controlYandex(.previous) { return }
+    private func skipTrack(_ direction: VinylDirection, system: Bool) {
+        cancelSliderSeek()
+        vinylSkip = VinylSkip(direction: direction, fromTrack: vinylTrack)
+        let forward = direction == .forward
         if source == .music || source == .spotify {
-            runAppleScript("tell application \"\(source.rawValue)\" to previous track")
+            let command = forward ? "next track" : "previous track"
+            runAppleScript("tell application \"\(source.rawValue)\" to \(command)")
             scheduleRefresh()
-        } else if source == .otherApp,
-                  let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == activeBundleID }),
-                  Self.pressUniversalAXButton(for: app.processIdentifier, kind: .previous) {
-            scheduleFastMetadataRefreshes()
-        } else if mediaRemote.isAvailable && isMediaRemoteActive {
-            mediaRemote.sendPreviousTrack()
-            scheduleMediaRemoteRefresh()
-        } else {
-            sendSystemMediaKey(18) // NX_KEYTYPE_PREVIOUS
-            scheduleFastMetadataRefreshes()
+            return
         }
-    }
 
-    private func scheduleMediaRemoteRefresh() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            self?.refreshMediaRemote()
+        if system, mediaRemote.send(forward ? .next : .previous) {
+            NotchLogger.log("Media", "Skip \(direction) dispatched via MediaRemote")
+        } else if source == .otherApp,
+                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: activeBundleID).first,
+                  Self.pressUniversalAXButton(for: app.processIdentifier, kind: forward ? .next : .previous) {
+            NotchLogger.log("Media", "Skip \(direction) dispatched via AX")
+        } else {
+            NotchLogger.log("Media", "Skip ignored: no matching player")
         }
+        scheduleFastMetadataRefreshes()
     }
 
     func openPlayerApp() {
@@ -1598,57 +1594,6 @@ final class MediaController {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
             NSWorkspace.shared.openApplication(at: url, configuration: .init())
         }
-    }
-
-    private func sendSystemMediaKey(_ keyCode: Int32) {
-        // Primary: post real HID auxiliary media key via IOKit.hidsystem (works for Yandex Music, DuckDuckGo, Safari, Chrome, etc.)
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
-        if service != 0 {
-            defer { IOObjectRelease(service) }
-            var connect: io_connect_t = 0
-            if IOServiceOpen(service, mach_task_self_, UInt32(kIOHIDParamConnectType), &connect) == KERN_SUCCESS,
-               connect != 0 {
-                defer { IOServiceClose(connect) }
-                for isDown in [true, false] {
-                    var eventData = NXEventData()
-                    eventData.compound.subType = Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS)
-                    let stateFlag: Int32 = isDown ? 0xa00 : 0xb00
-                    eventData.compound.misc.L.0 = Int32((keyCode << 16) | stateFlag)
-                    eventData.compound.misc.L.1 = -1
-                    IOHIDPostEvent(
-                        connect,
-                        UInt32(NX_SYSDEFINED),
-                        IOGPoint(x: 0, y: 0),
-                        &eventData,
-                        UInt32(kNXEventDataVersion),
-                        0,
-                        0
-                    )
-                }
-                return
-            }
-        }
-
-        // Fallback: NSEvent -> CGEvent
-        func post(down: Bool) {
-            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00)
-            let data1 = Int((keyCode << 16) | (down ? 0xa00 : 0xb00))
-            if let ev = NSEvent.otherEvent(
-                with: .systemDefined,
-                location: .zero,
-                modifierFlags: flags,
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                subtype: 8,
-                data1: data1,
-                data2: -1
-            ) {
-                ev.cgEvent?.post(tap: .cghidEventTap)
-            }
-        }
-        post(down: true)
-        post(down: false)
     }
 
     private func scheduleRefresh() {
@@ -2238,14 +2183,14 @@ final class MediaController {
         return nil
     }
 
-    private enum YandexButtonKind {
+    private enum PlaybackButtonKind {
         case playPause
         case next
         case previous
     }
 
     @discardableResult
-    private static func pressUniversalAXButton(for pid: pid_t, kind: YandexButtonKind) -> Bool {
+    private static func pressUniversalAXButton(for pid: pid_t, kind: PlaybackButtonKind) -> Bool {
         guard AXIsProcessTrusted() else { return false }
         let appElem = AXUIElementCreateApplication(pid)
         AXUIElementSetAttributeValue(appElem, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -2259,7 +2204,7 @@ final class MediaController {
 
         var visited = 0
         func findAndPress(_ el: AXUIElement, depth: Int) -> Bool {
-            guard depth <= 22, visited < 900 else { return false }
+            guard depth <= 24, visited < 1500 else { return false }
             visited += 1
 
             var roleRef: CFTypeRef?

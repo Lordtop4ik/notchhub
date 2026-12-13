@@ -197,22 +197,72 @@ final class MediaRemoteBridge {
         }
     }
 
-    @discardableResult
-    func sendTogglePlayPause() -> Bool {
-        sendCommandFn?(2, nil) ?? false // kMRTogglePlayPause = 2
+    // The local path is available independently of title/artwork permissions.
+    // Read it at dispatch time. CoreAudio activity does not identify the recipient.
+    func ownsSystemSession(_ target: String) -> Bool {
+        let pathSelector = NSSelectorFromString("localNowPlayingPlayerPath")
+        guard let request = NSClassFromString("MRNowPlayingRequest") as? NSObject.Type,
+              request.responds(to: pathSelector),
+              let path = request.perform(pathSelector)?.takeUnretainedValue() as? NSObject,
+              let client = Self.property("client", of: path) as? NSObject else { return false }
+        return PlaybackFocus.canSendSystemCommand(
+            to: target,
+            client: Self.property("bundleIdentifier", of: client) as? String,
+            parent: Self.property("parentApplicationBundleIdentifier", of: client) as? String
+        )
     }
 
-    @discardableResult
-    func sendNextTrack() -> Bool {
-        sendCommandFn?(4, nil) ?? false // kMRNextTrack = 4
+    private static func property(_ name: String, of object: NSObject) -> AnyObject? {
+        let selector = NSSelectorFromString(name)
+        guard object.responds(to: selector) else { return nil }
+        return object.perform(selector)?.takeUnretainedValue()
     }
 
-    @discardableResult
-    func sendPreviousTrack() -> Bool {
-        sendCommandFn?(5, nil) ?? false // kMRPreviousTrack = 5
+    // macOS caches the first local player path for the lifetime of the process,
+    // even across owner changes. Query once in a fresh process, only on user input.
+    static func checkOwner(_ target: String) async -> Bool {
+        guard !target.isEmpty, let executable = Bundle.main.executableURL else { return false }
+        let probe = Process()
+        probe.executableURL = executable
+        probe.arguments = ["--check-media-owner", target]
+        return await withCheckedContinuation { continuation in
+            probe.terminationHandler = { process in
+                continuation.resume(returning: process.terminationReason == .exit && process.terminationStatus == 0)
+            }
+            do { try probe.run() } catch {
+                continuation.resume(returning: false)
+                return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(500)) {
+                if probe.isRunning { probe.terminate() }
+            }
+        }
     }
 
-    func setElapsedTime(_ seconds: Double) {
-        setElapsedTimeFn?(max(0, seconds))
+    enum Command: UInt32 {
+        case togglePlayPause = 2
+        case next = 4
+        case previous = 5
+
+        // Apple keyboards also report fast-forward/rewind for the track keys.
+        init?(mediaKey: Int) {
+            switch mediaKey {
+            case 16: self = .togglePlayPause
+            case 17, 19: self = .next
+            case 18, 20: self = .previous
+            default: return nil
+            }
+        }
+    }
+
+    func send(_ command: Command) -> Bool {
+        return sendCommandFn?(command.rawValue, nil) ?? false
+    }
+
+    // This API has no acknowledgement. Report only whether we could dispatch.
+    func setElapsedTime(_ seconds: Double) -> Bool {
+        guard let setElapsedTimeFn, seconds.isFinite else { return false }
+        setElapsedTimeFn(max(0, seconds))
+        return true
     }
 }
