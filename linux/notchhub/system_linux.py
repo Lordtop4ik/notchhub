@@ -161,13 +161,11 @@ class MprisController:
         if self._bus is not None:
             try:
                 names = self._bus.list_names()
-                found = [
+                return [
                     str(n)
                     for n in names
                     if str(n).startswith("org.mpris.MediaPlayer2.")
                 ]
-                if found:
-                    return found
             except Exception as exc:
                 self._log(f"dbus list_names error: {exc}")
 

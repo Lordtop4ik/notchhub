@@ -72,7 +72,7 @@ def privacy_controls(form, settings):
 
 def welcome(settings):
     dialog = QDialog()
-    dialog.setWindowTitle("NotchHub")
+    dialog.setWindowTitle("Welcome to NotchHub")
     dialog.setFixedWidth(455)
     dialog.setStyleSheet(
         "QDialog {background: #141417;} QLabel, QCheckBox {color: #f2f2f7;}"

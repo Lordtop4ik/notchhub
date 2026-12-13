@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-import shutil
 import signal
-import subprocess
 import sys
 from pathlib import Path
 
@@ -19,6 +17,7 @@ from .diagnostics import Diagnostics
 from .localization import tr
 from .settings_store import SettingsStore
 from .settings_dialog import welcome
+from .session import qt_arguments
 
 
 def _make_tray_icon() -> QIcon:
@@ -51,18 +50,9 @@ def main() -> int:
     if "--debug" in sys.argv:
         os.environ["NOTCHHUB_DEBUG"] = "1"
 
-    # Best-effort enable bundled GNOME Shell top-center anchor extension
-    if shutil.which("gnome-extensions"):
-        try:
-            subprocess.Popen(
-                ["gnome-extensions", "enable", "notchhub-anchor@notchhub.local"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except OSError:
-            pass
-
-    app = QApplication(sys.argv)
+    app = QApplication(qt_arguments(sys.argv, os.environ))
+    if "--debug" in sys.argv:
+        print(f"[NotchHub {__version__}] Qt platform: {app.platformName()}", flush=True)
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
@@ -135,6 +125,13 @@ def main() -> int:
         if reason == QSystemTrayIcon.ActivationReason.Trigger
         else None
     )
+    def _shutdown() -> None:
+        window.close()
+        diagnostics.close()
+        tray.hide()
+        app.processEvents()
+
+    app.aboutToQuit.connect(_shutdown)
     tray.show()
     return app.exec()
 

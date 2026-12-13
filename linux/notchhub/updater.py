@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from PyQt6.QtCore import QCoreApplication, QObject, QProcess, QUrl, pyqtSignal
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtNetwork import QNetworkReply, QNetworkRequest
 
 from .diagnostics import linux_release_version
@@ -50,6 +51,7 @@ class Updater(QObject):
         self.busy = False
         self.installed = False
         self.automatic_reply = None
+        self._replies = set()
         self._cached = None
         self._folder = None
         self._process = QProcess(self)
@@ -74,12 +76,14 @@ class Updater(QObject):
         request.setRawHeader(b"User-Agent", b"NotchHub-Linux")
         request.setTransferTimeout(30000)
         reply = self.network.get(request)
+        self._replies.add(reply)
 
         def finished():
             try:
                 ok = reply.error() == QNetworkReply.NetworkError.NoError
                 callback(bytes(reply.readAll()) if ok and reply.bytesAvailable() <= limit else None)
             finally:
+                self._replies.discard(reply)
                 reply.deleteLater()
 
         def progress(received, total):
@@ -137,7 +141,10 @@ class Updater(QObject):
         if self.busy or not self.package:
             return
         if self.installed:
-            if QProcess.startDetached("/usr/bin/notchhub", [])[0]:
+            # Qt consumes -platform during startup. Keep a working X11 session
+            # across updates, including a manual -platform xcb workaround.
+            args = ["-platform", "xcb"] if QGuiApplication.platformName() == "xcb" else []
+            if QProcess.startDetached("/usr/bin/notchhub", args)[0]:
                 QCoreApplication.quit()
             else:
                 self._status("Restart failed. Reopen NotchHub from the applications menu.")
@@ -180,6 +187,12 @@ class Updater(QObject):
         self._process.start("/usr/bin/pkexec", [
             "/usr/bin/apt-get", "--no-remove", "--yes", "install", str(path)
         ])
+
+    def close(self):
+        for reply in list(self._replies):
+            reply.abort()
+        self._replies.clear()
+        self.automatic_reply = None
 
     def _cleanup(self):
         if self._folder:

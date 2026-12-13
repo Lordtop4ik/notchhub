@@ -177,3 +177,10 @@ class Diagnostics:
 
         sys.excepthook = main_hook
         threading.excepthook = worker_hook
+
+    def close(self):
+        self.updater.close()
+        for reply in list(self.pending):
+            reply.abort()
+        self.pending.clear()
+        self.network.clearConnectionCache()

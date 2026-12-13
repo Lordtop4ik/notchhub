@@ -237,7 +237,7 @@ class TrayTabWidget(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         compact = event.size().width() < 520
         self._count_lbl.setVisible(not compact)
-        self._add_btn.setText("+ Add" if compact else "+ Add Files")
+        self._add_btn.setText(tr("+ Add" if compact else "+ Add Files", self._language))
         super().resizeEvent(event)
 
     @staticmethod
@@ -414,7 +414,10 @@ class TrayTabWidget(QWidget):
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setMimeData(self._build_file_mime(urls))
-            self._count_lbl.setText(f"Copied {len(urls)} file{'s' if len(urls) != 1 else ''} to clipboard")
+            if self._language == "ru":
+                self._count_lbl.setText(f"Скопировано файлов: {len(urls)}")
+            else:
+                self._count_lbl.setText(f"Copied {len(urls)} file{'s' if len(urls) != 1 else ''} to clipboard")
 
     def _start_drag(self, dragged_id: str, source_widget: QWidget | None = None) -> None:
         target_ids = self._selected if dragged_id in self._selected else {dragged_id}

@@ -223,6 +223,20 @@ class TestManagers(unittest.TestCase):
         self.assertEqual(parsed["xesam:artist"], ["Channel"])
         self.assertEqual(parsed["mpris:artUrl"], "https://i.ytimg.com/vi/abc/hq.jpg")
 
+    def test_mpris_idle_dbus_does_not_spawn_gdbus(self) -> None:
+        from unittest.mock import Mock, patch
+        ctrl = MprisController()
+        ctrl._has_gdbus = True
+        ctrl._bus = Mock()
+        ctrl._bus.list_names.return_value = ["org.freedesktop.DBus", "org.gnome.Shell"]
+        with patch("subprocess.check_output") as run_gdbus:
+            self.assertEqual(ctrl._list_players(), [])
+            run_gdbus.assert_not_called()
+            ctrl._bus.list_names.side_effect = RuntimeError("dbus down")
+            run_gdbus.return_value = "(['org.mpris.MediaPlayer2.spotify'],)"
+            self.assertEqual(ctrl._list_players(), ["org.mpris.MediaPlayer2.spotify"])
+            run_gdbus.assert_called_once()
+
 
 class TestDebPackage(unittest.TestCase):
     def test_deb_archive_structure_and_md5sums(self) -> None:
@@ -281,8 +295,12 @@ class TestDebPackage(unittest.TestCase):
                 self.assertEqual(expected_md5, found_files)
                 self.assertIn("usr/bin/notchhub", found_files)
                 self.assertIn("usr/lib/notchhub/notchhub/app.py", found_files)
+                self.assertIn("usr/lib/notchhub/notchhub/session.py", found_files)
                 self.assertIn("usr/share/applications/notchhub.desktop", found_files)
                 self.assertIn("usr/share/icons/hicolor/scalable/apps/notchhub.svg", found_files)
+                self.assertIn("usr/share/gnome-shell/extensions/notchhub-anchor@notchhub.local/extension.js", found_files)
+                launcher = dtf.extractfile("./usr/bin/notchhub").read().decode("utf-8")
+                self.assertNotIn("QT_QPA_PLATFORM=", launcher)
 
 
 if __name__ == "__main__":

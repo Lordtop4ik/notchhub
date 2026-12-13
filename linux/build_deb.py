@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 PACKAGE_NAME = "notchhub"
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 ARCH = "all"
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -26,13 +26,9 @@ DIST_DIR = PROJECT_ROOT / "dist"
 
 LAUNCHER_SCRIPT = """#!/bin/sh
 # NotchHub Linux launcher
-# Prefer native Wayland so drag-and-drop into Telegram/Nautilus/browsers works seamlessly;
-# top-center positioning on GNOME Wayland is handled by the bundled notchhub-anchor extension.
+# The application chooses the Qt backend after checking GNOME Shell.
 if [ "$(id -u)" = "0" ]; then
     echo "Warning: NotchHub should be run as your normal desktop user (not root) so MPRIS and drag-and-drop work." >&2
-fi
-if [ -z "${QT_QPA_PLATFORM:-}" ]; then
-    export QT_QPA_PLATFORM="wayland;xcb"
 fi
 export PYTHONPATH="/usr/lib/notchhub${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 -m notchhub.app "$@"

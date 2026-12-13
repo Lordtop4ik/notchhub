@@ -120,6 +120,7 @@ class NookTabWidget(QWidget):
         self._tasks = tasks
         self._timer = timer
         self._net = QNetworkAccessManager(self)
+        self._art_replies: set[QNetworkReply] = set()
         self._current_art_url = ""
         self._accent_theme = "Blue"
         self._source = ""
@@ -178,6 +179,7 @@ class NookTabWidget(QWidget):
             self._strip_layout.addWidget(card)
 
         self._empty = QLabel("Enable widgets in Settings to fill your Nook")
+        self._titles.append((self._empty, "Enable widgets in Settings to fill your Nook"))
         self._empty.setStyleSheet("color: #b7b7bf; font-size: 13px;")
         self._strip_layout.addWidget(self._empty)
         self._strip_layout.addStretch(1)
@@ -199,18 +201,24 @@ class NookTabWidget(QWidget):
                 widget.setText(tr(title, s.language))
             self._note_edit.setPlaceholderText(tr("Jot something down…", s.language))
             self._task_input.setPlaceholderText(tr("Add a task…", s.language))
-            if not self._timer.items:
+            if not self._timer.items and self._timers.count():
                 self._timers.itemAt(0).widget().setText(tr("Choose a duration and press +", s.language))
+            if not self._clipboard_items:
+                self._refresh_clipboard_ui()
         clipboard = s.enable_nook and s.widget_clipboard
         if self._clipboard_enabled != clipboard:
             self._clipboard_enabled = clipboard
             cb = QApplication.clipboard()
-            if clipboard:
-                cb.dataChanged.connect(self._on_clipboard_changed)
-                self._on_clipboard_changed()
-            else:
-                cb.dataChanged.disconnect(self._on_clipboard_changed)
-                self._clear_clipboard()
+            if cb is not None:
+                if clipboard:
+                    cb.dataChanged.connect(self._on_clipboard_changed)
+                    self._on_clipboard_changed()
+                else:
+                    try:
+                        cb.dataChanged.disconnect(self._on_clipboard_changed)
+                    except TypeError:
+                        pass
+                    self._clear_clipboard()
         self._accent_theme = s.accent_theme
         self._vinyl.accent = music_accent(self._source, s.accent_theme)
         self._vinyl.setVisible(s.player_style == "vinyl")
@@ -437,6 +445,7 @@ class NookTabWidget(QWidget):
             request = QNetworkRequest(QUrl(url))
             request.setTransferTimeout(10000)
             reply = self._net.get(request)
+            self._art_replies.add(reply)
             reply.finished.connect(lambda r=reply, u=url: self._on_art_downloaded(r, u))
 
     def _on_art_downloaded(self, reply: QNetworkReply, expected_url: str) -> None:
@@ -450,7 +459,29 @@ class NookTabWidget(QWidget):
                     return
             self._art_retry_at = time.monotonic() + 8
         finally:
+            self._art_replies.discard(reply)
             reply.deleteLater()
+
+    def close_resources(self) -> None:
+        self._mirror_card.stop_camera()
+        if self._clipboard_enabled:
+            self._clipboard_enabled = False
+            cb = QApplication.clipboard()
+            if cb is not None:
+                try:
+                    cb.dataChanged.disconnect(self._on_clipboard_changed)
+                except TypeError:
+                    pass
+        if self._calendar_process is not None:
+            proc = self._calendar_process
+            self._calendar_process = None
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.kill()
+                proc.waitForFinished(300)
+        for reply in list(self._art_replies):
+            reply.abort()
+        self._art_replies.clear()
+        self._net.clearConnectionCache()
 
     def _set_art_pixmap(self, pm: QPixmap) -> None:
         self._vinyl.set_cover(pm)
@@ -929,6 +960,13 @@ class NookTabWidget(QWidget):
             ["gnome-screenshot", "-i"],
             ["spectacle"],
             ["flameshot", "gui"],
+            [
+                "gdbus", "call", "--session",
+                "--dest", "org.freedesktop.portal.Desktop",
+                "--object-path", "/org/freedesktop/portal/desktop",
+                "--method", "org.freedesktop.portal.Screenshot.Screenshot",
+                "", "{'interactive': <true>}",
+            ],
         ):
             if shutil.which(cmd[0]):
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -8,7 +8,7 @@ NotchHub puts playback controls, a file tray and small widgets at the top of you
 | --- | --- | --- |
 | macOS | [1.0.3 · Stable · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.3/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
 | macOS | [1.0.5 · Preview · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.5/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
-| Linux | [1.0.11 · Pre-release · DEB](https://github.com/Lordtop4ik/notchhub/releases/download/linux-v1.0.11/notchhub_1.0.11_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
+| Linux | [1.0.12 · Pre-release · DEB](https://github.com/Lordtop4ik/notchhub/releases/download/linux-v1.0.12/notchhub_1.0.12_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
 
 Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
 
@@ -54,19 +54,19 @@ Hover over a transfer for speed and downloaded bytes. If the source publishes a 
 From the directory containing the downloaded package, run
 
 ```sh
-sudo apt install ./notchhub_1.0.11_all.deb
+sudo apt install ./notchhub_1.0.12_all.deb
 notchhub
 ```
 
 You can also launch **NotchHub** from the applications menu. Choose English or Russian in **Settings → General**. Playback controls use MPRIS, so artwork and seeking depend on the player. For the camera preview, install `python3-pyqt6.qtmultimedia` if needed.
 
-In Linux 1.0.11, select **Settings → Appearance → Player Style → Vinyl** for a turntable in both player views. The visualizer uses green for Spotify, red for YouTube and **Accent Color** for other or unidentified players. Click the expanded cover to bring supported players to the front.
+In Linux 1.0.12, select **Settings → Appearance → Player Style → Vinyl** for a turntable in both player views. The visualizer uses green for Spotify, red for YouTube and **Accent Color** for other or unidentified players. Click the expanded cover to bring supported players to the front.
 
 Use **Settings → Updates** to check for a new package, authorize installation and restart. NotchHub verifies the package SHA-256 against the GitHub release before installation. Daily checks are on by default. Optional background downloads keep a verified package in memory until you quit. Installation still requires approval.
 
 Scroll over the notch for volume (wpctl or pactl), hold Shift for brightness (brightnessctl) or Ctrl for smaller steps. Calendar events require a configured khal calendar. Optional dual drop zones copy file references to the clipboard on the left or add files to Tray on the right.
 
-On GNOME Wayland, the package includes a positioning extension for GNOME Shell 45–51. If the island appears in the wrong place, sign out and back in, then run `gnome-extensions enable notchhub-anchor@notchhub.local`. Adjust **Top Offset** to place it below the top bar. For X11, run `QT_QPA_PLATFORM=xcb notchhub`.
+On GNOME Wayland, the package includes a positioning extension for GNOME Shell 45–51. Before GNOME discovers the extension on the next sign-in, NotchHub automatically uses XWayland so top-center positioning works immediately after installation without rebooting or manual flags, and preserves the working mode across in-app updates. Adjust **Top Offset** if needed. To force X11 explicitly, run `notchhub -platform xcb`.
 
 ## Build from source
 
@@ -78,7 +78,7 @@ swift test
 ./build_dmg.sh
 ```
 
-For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.3`. Use a separate `linux-v1.0.11` pre-release for Linux. Never commit the private key.
+For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.3`. Use a separate `linux-v1.0.12` pre-release for Linux. Never commit the private key.
 
 The Linux package builder uses the Python standard library. Running the desktop app requires PyQt6 and D-Bus.
 
@@ -89,7 +89,7 @@ python3 linux/build_deb.py
 
 Find the build outputs in `dist/`. The combined project lives on `main`, with `dev-macos` and `dev-linux` for platform work.
 
-### Privacy (macOS 1.0.5 and Linux 1.0.11)
+### Privacy (macOS 1.0.5 and Linux 1.0.12)
 
 Daily update checks, crash reporting and usage analytics are on by default from first launch. Change each option in **Settings → General**. Existing opt-outs are preserved.
 

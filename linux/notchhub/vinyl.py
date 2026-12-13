@@ -48,6 +48,7 @@ class VinylWidget(QWidget):
         self._playing = False
         self._progress = self._angle = 0.0
         self._started = None
+        self._last = time.monotonic()
         self._direction = self._incoming = 1
         self._skip = None
         self._timer = QTimer(self)
@@ -91,12 +92,14 @@ class VinylWidget(QWidget):
             self._timer.stop()
 
     def showEvent(self, event):
+        super().showEvent(event)
         self._sync_timer()
 
     def hideEvent(self, event):
         self._timer.stop()
         self._started = None
         self._previous = QPixmap()
+        super().hideEvent(event)
 
     def _tick(self):
         now = time.monotonic()

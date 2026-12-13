@@ -244,6 +244,11 @@ class NotchWindow(QWidget):
         self._adjust.finished.connect(self._adjusted)
         self._adjust.errorOccurred.connect(lambda _: self._show_hud("Adjustment unavailable"))
         self._wheel_delta = 0
+        self._bound_screen = None
+        app = QApplication.instance()
+        if app is not None:
+            app.primaryScreenChanged.connect(self._bind_screen)
+            self._bind_screen(app.primaryScreen())
         self.apply_settings()
         self.select_tab(0)
         self._snap_geometry(expanded=False, animate=False)
@@ -352,27 +357,46 @@ class NotchWindow(QWidget):
     # ------------------------------------------------------------------
     # Geometry & Expand / Collapse
     # ------------------------------------------------------------------
+    def _bind_screen(self, screen) -> None:
+        if self._bound_screen is screen:
+            return
+        if self._bound_screen is not None:
+            for sig in (self._bound_screen.geometryChanged, self._bound_screen.availableGeometryChanged):
+                try:
+                    sig.disconnect(self._on_screen_changed)
+                except TypeError:
+                    pass
+        self._bound_screen = screen
+        if screen is not None:
+            screen.geometryChanged.connect(self._on_screen_changed)
+            screen.availableGeometryChanged.connect(self._on_screen_changed)
+
+    def _on_screen_changed(self, _rect=None) -> None:
+        self._compact_header = self._screen_width() < 546
+        self._snap_geometry(expanded=self._expanded, animate=False)
+
     @staticmethod
     def _screen_width() -> int:
         screen = QApplication.primaryScreen()
-        return screen.geometry().width() if screen else 1920
+        return screen.availableGeometry().width() if screen else 1920
 
     def _target_rect(self, expanded: bool) -> QRect:
         screen = QApplication.primaryScreen()
         geo = screen.geometry() if screen else QRect(0, 0, 1920, 1080)
+        avail = screen.availableGeometry() if screen else geo
         settings = self._store.settings
         w = self.EXPANDED_W if expanded else self.CLOSED_W + settings.width_offset
         if expanded:
             if self._active_tab == 0 and self._dl_pill.isHidden():
                 w = min(w, max(530, self._nook_tab.content_width() + 20 + 2 * settings.content_padding))
-            w = min(w, geo.width() - 16)
+            w = min(w, avail.width() - 16)
         h = self.EXPANDED_H if expanded else self.CLOSED_H
         if self._manual_x is not None:
             center_x = self._manual_x
         else:
             center_x = geo.x() + geo.width() // 2
-        x = max(geo.x() + 8, min(center_x - w // 2, geo.x() + geo.width() - w - 8))
-        y = geo.y() + self._store.settings.top_offset_px
+        x = max(avail.x() + 8, min(center_x - w // 2, avail.x() + avail.width() - w - 8))
+        y = max(avail.y(), geo.y() + self._store.settings.top_offset_px)
         return QRect(x, y, w, h)
 
     def _snap_geometry(self, expanded: bool, animate: bool = True) -> None:
@@ -433,10 +457,14 @@ class NotchWindow(QWidget):
         self._settings_dialog.activateWindow()
 
     def show_updates(self) -> None:
+        if self._updater is None:
+            return
         self.open_settings()
         self._settings_dialog.show_updates()
 
     def open_updates(self) -> None:
+        if self._updater is None:
+            return
         self.show_updates()
         self._updater.check(manual=True)
 
@@ -492,6 +520,8 @@ class NotchWindow(QWidget):
             self.set_expanded(True)
 
     def _on_hover_close_fire(self) -> None:
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return
         if not self.underMouse():
             self.set_expanded(False)
 
@@ -541,7 +571,7 @@ class NotchWindow(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             if not self._expanded:
-                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                self._drag_offset = None
                 self.set_expanded(True)
             elif event.position().y() <= 34:
                 # Allow moving the notch by its top header on Wayland if extension isn't enabled yet
@@ -688,29 +718,31 @@ class NotchWindow(QWidget):
             self._nook_tab.update_timer_display()
 
         s = self._store.settings
-        hud = self._hud_monitor.poll()
+        batt_pct, charging = self._hud_monitor.read_battery() if s.show_battery_hud else (None, False)
+        vol_pct, muted = self._hud_monitor.read_volume() if s.show_volume_hud else (None, False)
         if s.brightness_hud and s.brightness_all:
             brightness = self._hud_monitor.read_brightness()
             if brightness is not None and self._last_brightness not in (None, brightness):
                 self._show_hud(f"☀  {brightness}%")
             self._last_brightness = brightness
-        if s.show_volume_hud and hud.volume_percent is not None and self._last_volume not in (None, hud.volume_percent):
-            self._show_hud("Muted" if hud.muted else f"Volume  {hud.volume_percent}%")
-        self._last_volume = hud.volume_percent
+        if s.show_volume_hud and vol_pct is not None and self._last_volume not in (None, vol_pct):
+            self._show_hud("Muted" if muted else f"Volume  {vol_pct}%")
+        self._last_volume = vol_pct
+        self._update_closed_summary()
         if self._compact_header:
             return
-        battery = self._store.settings.show_battery_hud and hud.battery_percent is not None
+        battery = s.show_battery_hud and batt_pct is not None
         self._battery_icon.setVisible(battery)
         self._battery_text.setVisible(battery)
         if battery:
-            charging = "⚡" if hud.battery_charging else ""
-            self._battery_text.setText(f"{charging}{hud.battery_percent}%")
-        volume = self._store.settings.show_volume_hud and hud.volume_percent is not None
+            charging_str = "⚡" if charging else ""
+            self._battery_text.setText(f"{charging_str}{batt_pct}%")
+        volume = s.show_volume_hud and vol_pct is not None
         self._volume_icon.setVisible(volume)
         self._volume_text.setVisible(volume)
         if volume:
-            self._volume_icon.setPixmap(symbol_pixmap("muted" if hud.muted else "volume"))
-            self._volume_text.setText(f"{hud.volume_percent}%")
+            self._volume_icon.setPixmap(symbol_pixmap("muted" if muted else "volume"))
+            self._volume_text.setText(f"{vol_pct}%")
 
     def _update_closed_summary(self) -> None:
         s = self._store.settings
@@ -779,5 +811,16 @@ class NotchWindow(QWidget):
         self._small_glow.setPixmap(icon)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.primaryScreenChanged.disconnect(self._bind_screen)
+            except TypeError:
+                pass
+        if self._adjust.state() != QProcess.ProcessState.NotRunning:
+            self._adjust.kill()
+            self._adjust.waitForFinished(300)
+        self._bind_screen(None)
         self._mirror_tab.stop_camera()
+        self._nook_tab.close_resources()
         super().closeEvent(event)
