@@ -39,26 +39,47 @@ final class MediaController {
     var isPlaying: Bool = false
     var source: MediaSource = .none
     var activeAppName: String = ""
-    var activeBundleID: String = ""
+    var activeBundleID: String = "" {
+        didSet {
+            if oldValue != activeBundleID {
+                coverTimeout?.cancel()
+                coverSequence = CoverSequence()
+            }
+        }
+    }
     var hasActiveTrack: Bool = false
     var isPausedGraceActive: Bool = false
     var position: Double = 0
     var duration: Double = 0
-    var artwork: NSImage? {
-        didSet { if artwork == nil { yandexCover = CoverSequence() } }
-    }
-    private var yandexCover = CoverSequence()
+    var artwork: NSImage?
+    private var coverSequence = CoverSequence()
+    private var coverTimeout: Task<Void, Never>?
     private(set) var vinylSkip: VinylSkip?
     var vinylTrack: String {
         if waitsForCover { return "\(activeBundleID)|\(artworkFlipToken)" }
         return "\(activeBundleID)|\(title)|\(artist)"
     }
-    var artworkFlipToken: Int { waitsForCover ? yandexCover.token : trackChangeToken }
+    var artworkFlipToken: Int { waitsForCover ? coverSequence.token : trackChangeToken }
 
-    private func acceptCover(_ image: NSImage, key: String) {
-        if waitsForCover { yandexCover.accept(key) }
+    private func acceptCover(_ image: NSImage?) {
+        coverTimeout?.cancel()
+        coverTimeout = nil
+        if waitsForCover { coverSequence.accept("\(artist)|\(title)|\(album)") }
         artwork = image
     }
+
+    // The animation captures the outgoing label when the next cover arrives.
+    // Keep that image and its token together while metadata runs ahead of artwork.
+    private func holdOutgoingCover() {
+        coverTimeout?.cancel()
+        guard artwork != nil else { return }
+        coverTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            // A track without artwork must not keep the previous song's cover forever.
+            self?.acceptCover(nil)
+        }
+    }
+
     var trackChangeToken: Int = 0
     private(set) var isTrackChangePeekActive = false
 
@@ -69,17 +90,17 @@ final class MediaController {
 
     private let mediaRemote = MediaRemoteBridge()
     private var isMediaRemoteActive: Bool = false
+    private var remotePlaybackRate = 1.0
     private var mediaRemoteRequest = 0
     private var yandexAXLogCount: Int = 0
-    private var lastArtworkDataHash: Int = 0
+    private var lastArtworkDataHash: Int?
     private var lastArtworkURLString: String?
     private var lastArtworkLookupKey: String?
     private var artworkRetryAfter: Date?
     private var artworkLookupTask: Task<Void, Never>?
     private var lastMusicArtworkTrackKey: String?
     private var lastBrowserQueryAt: Date = .distantPast
-    private enum PlayerPause { case none, requested, confirmed }
-    private var playerPause: PlayerPause = .none
+    private var playerSync: ElectronPlaybackSync = .live
     private var fastRefreshTask: Task<Void, Never>?
     private let coverCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -99,17 +120,22 @@ final class MediaController {
     private(set) var pendingSeekFraction: Double?
     private var seekPendingUntil = Date.distantPast
     private var lastProgressTick = ProcessInfo.processInfo.systemUptime
-    var waitsForCover: Bool { activeBundleID == Self.yandexID }
+    var waitsForCover: Bool { isMediaRemoteActive || activeBundleID == Self.yandexID }
 
     private static let yandexID = "ru.yandex.desktop.music"
+    private let sessions = NowPlayingObserver()
+    private var audioClients = AudioClients()
     private var observers: [NSObjectProtocol] = []
+    private var wakeObservers: [NSObjectProtocol] = []
     private var audioPollTimer: Timer?
     private var mediaRemotePollTimer: Timer?
     private var metadataPollTimer: Timer?
     private var progressTimer: Timer?
 
-    init() {
+    init(observePlayback: Bool = true) {
+        guard observePlayback else { return }
         setupDistributedObservers()
+        setupWakeObservers()
         setupHardwareMediaKeyMonitor()
 
         if mediaRemote.isAvailable {
@@ -153,7 +179,8 @@ final class MediaController {
     private func advanceProgress(at now: TimeInterval) {
         defer { lastProgressTick = now }
         guard isPlaying, duration > 0 else { return }
-        position = min(position + max(0, now - lastProgressTick), duration)
+        let rate = isMediaRemoteActive ? remotePlaybackRate : 1
+        position = min(position + max(0, now - lastProgressTick) * rate, duration)
     }
 
     var progress: Double {
@@ -214,12 +241,16 @@ final class MediaController {
         mediaRemote.fetchSnapshot { [weak self] snapshot in
             Task { @MainActor in
                 guard let self, self.mediaRemoteRequest == request else { return }
-                self.applyMediaRemoteSnapshot(snapshot)
+                self.applyMediaRemoteSnapshot(self.focusedSnapshot ?? snapshot)
             }
         }
     }
 
-    private func applyMediaRemoteSnapshot(_ snap: MediaRemoteSnapshot?) {
+    private var focusedSnapshot: MediaRemoteSnapshot? {
+        sessions[playbackFocus.selected ?? activeBundleID]
+    }
+
+    func applyMediaRemoteSnapshot(_ snap: MediaRemoteSnapshot?) {
         guard let snap else {
             if isMediaRemoteActive {
                 isMediaRemoteActive = false
@@ -238,14 +269,17 @@ final class MediaController {
         }
 
         let bid = snap.bundleIdentifier
+        guard !bid.isEmpty else { return }
         // A paused session can stay registered while another app outputs audio.
         if bid != activeBundleID && !snap.isPlaying && hasActiveTrack { return }
         if let selected = playbackFocus.selected, selected != bid { return }
-        let previousTitle = title
         isMediaRemoteActive = true
-        playerPause = .none
+        remotePlaybackRate = snap.playbackRate.isFinite && snap.playbackRate > 0 ? snap.playbackRate : 1
+        playerSync = .live
         let isBrowser = Self.isBrowserBundle(bid)
-        let resolvedAppName = snap.displayName.isEmpty ? friendlyName(for: bid) : snap.displayName
+        let resolvedAppName = snap.displayName.isEmpty || isBrowser
+            ? NSRunningApplication.runningApplications(withBundleIdentifier: bid).first?.localizedName ?? friendlyName(for: bid)
+            : snap.displayName
 
         let resolvedSource: MediaSource
         if bid == "com.apple.Music" {
@@ -258,7 +292,7 @@ final class MediaController {
                 || snap.album.localizedCaseInsensitiveContains("youtube")
             if mentionsYT {
                 resolvedSource = .youtube
-            } else if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bid }),
+            } else if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first,
                       let winTitle = Self.axFrontWindowTitle(for: app.processIdentifier),
                       winTitle.localizedCaseInsensitiveContains("YouTube") {
                 resolvedSource = .youtube
@@ -270,12 +304,18 @@ final class MediaController {
         }
 
         let sameClient = (activeBundleID == bid)
+        // An incomplete update may fill in missing credits without starting a new song.
         let sameTrack = sameClient && title == snap.title
-            && (resolvedSource != .spotify || snap.artist.isEmpty || artist == snap.artist)
-            && (resolvedSource != .spotify || snap.album.isEmpty || album == snap.album)
+            && (snap.artist.isEmpty || artist.isEmpty || artist == activeAppName || artist == snap.artist)
+            && (snap.album.isEmpty || album.isEmpty || album == snap.album)
         let clientChanged = !sameClient
         let trackChanged = !sameTrack
 
+        if trackChanged {
+            cancelSliderSeek()
+            invalidateArtworkRequests()
+            if clientChanged { artwork = nil }
+        }
         let resolvedArtist: String
         if !snap.artist.isEmpty {
             resolvedArtist = snap.artist
@@ -297,35 +337,29 @@ final class MediaController {
             self.duration = snap.duration
         }
         if snap.duration > 0 || trackChanged || snap.isPlaying {
-            syncPosition(snap.currentPosition(), reset: trackChanged)
+            syncPosition(snap.currentPosition(), reset: trackChanged, paused: !snap.isPlaying)
         }
         self.hasActiveTrack = true
 
         if let data = snap.artworkData, !data.isEmpty {
             let hash = data.hashValue
-            if hash != lastArtworkDataHash || clientChanged || trackChanged || artwork == nil {
+            if (hash != lastArtworkDataHash || trackChanged || artwork == nil),
+               let image = NSImage(data: data), image.isValid {
+                invalidateArtworkRequests()
                 lastArtworkDataHash = hash
-                lastArtworkURLString = nil
-                lastArtworkLookupKey = nil
-                if let img = NSImage(data: data) {
-                    acceptCover(img, key: "\(resolvedArtist) \(snap.title)")
-                }
+                acceptCover(image)
             }
-        } else if clientChanged || (trackChanged && bid != Self.yandexID) {
-            lastArtworkDataHash = 0
-            lastArtworkURLString = nil
-            lastArtworkLookupKey = nil
-            self.artwork = nil
+        }
+        let needsCover = lastArtworkDataHash == nil
+        if trackChanged && needsCover {
+            holdOutgoingCover()
             if resolvedSource == .youtube {
                 fetchYouTubeThumbnailByTitle(snap.title)
-            } else if !bid.isEmpty,
-                      let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
-                self.artwork = NSWorkspace.shared.icon(forFile: appURL.path)
             }
         }
 
         if resolvedSource == .spotify, trackChanged,
-           snap.artworkData?.isEmpty != false || snap.artist.isEmpty || snap.album.isEmpty || snap.duration <= 0 {
+           needsCover || snap.artist.isEmpty || snap.album.isEmpty || snap.duration <= 0 {
             // Fill gaps only. MediaRemote remains authoritative for playback and position.
             let expectedTitle = snap.title
             Task.detached(priority: .utility) { [weak self] in
@@ -338,7 +372,7 @@ final class MediaController {
                     if self.album.isEmpty { self.album = info.album }
                     if self.artist == self.activeAppName && !info.artist.isEmpty { self.artist = info.artist }
                     if self.duration <= 0 { self.duration = info.duration }
-                    if self.lastArtworkDataHash == 0, let url = info.artworkURL {
+                    if self.lastArtworkDataHash == nil, let url = info.artworkURL {
                         self.lastArtworkURLString = url
                         self.fetchArtwork(from: url)
                     }
@@ -346,18 +380,14 @@ final class MediaController {
             }
         }
 
-        if bid == Self.yandexID, snap.artworkData?.isEmpty != false, !snap.title.isEmpty {
+        if bid == Self.yandexID, needsCover, !snap.title.isEmpty {
             lookupMultiProviderArtwork(query: "\(snap.artist) \(snap.title)", yandex: YandexTrack(title: snap.title, artist: snap.artist,
-                                                           duration: snap.duration, albumID: nil),
-                                       fallbackIcon: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid)
-                                           .map { NSWorkspace.shared.icon(forFile: $0.path) })
+                                                           duration: snap.duration, albumID: nil))
         }
 
-        if Date() >= manualPauseCooldownUntil {
+        if trackChanged || Date() >= manualPauseCooldownUntil {
             setPlayingState(snap.isPlaying)
-            if snap.isPlaying {
-                notifyTrackChangedIfNeeded(previousTitle: previousTitle, newTitle: title)
-            }
+            if snap.isPlaying && trackChanged { notifyTrackChanged(title) }
         }
     }
 
@@ -381,16 +411,37 @@ final class MediaController {
             return (proc: proc, app: app, id: app?.bundleIdentifier ?? proc.bundleID)
         }
         var ids = candidates.map(\.id)
-        // A paused Electron player may keep an output stream open alongside a real video.
-        if ids.contains(where: { Self.isBrowserBundle($0) }),
+        let current = activeBundleID
+        let retainCurrent = !current.isEmpty && (ids.contains(current) ||
+            (sessions[current] != nil && !NSRunningApplication.runningApplications(withBundleIdentifier: current).isEmpty))
+        let clients = audioClients.update(Set(ids), retaining: retainCurrent ? current : nil)
+        sessions.observe(clients) { [weak self] bundle in
+            guard let self, (self.playbackFocus.selected ?? self.activeBundleID) == bundle else { return }
+            if let snapshot = self.sessions[bundle] {
+                NotchLogger.log("Media", "Session \(bundle) playing=\(snapshot.isPlaying) artwork=\(snapshot.artworkData != nil)")
+                self.applyMediaRemoteSnapshot(snapshot)
+            } else {
+                self.refreshMediaRemote()
+            }
+        }
+
+        // A paused player can keep its output open. Prefer a confirmed session
+        // over accessibility polling, including for previously unknown apps.
+        if Set(ids).count > 1 {
+            ids.removeAll { sessions[$0]?.isPlaying == false }
+        }
+        if sessions[Self.yandexID] == nil, ids.contains(where: { Self.isBrowserBundle($0) }),
            let app = candidates.first(where: { $0.id == Self.yandexID })?.app {
-            // Reuse the regular player poll while Yandex owns the controls.
-            let paused = activeBundleID == Self.yandexID
-                ? playerPause == .confirmed
-                : Self.readUniversalMediaAXState(for: app.processIdentifier, logDetails: false)?.isPlaying == false
+            let paused: Bool
+            if activeBundleID == Self.yandexID {
+                paused = playerSync == .confirmedPaused || playerSync == .pauseRequested
+            } else {
+                let ax = Self.readUniversalMediaAXState(for: app.processIdentifier, logDetails: false, yandex: true)
+                paused = ax?.isPlaying == false && ax?.isOccluded == false
+            }
             if paused { ids.removeAll { $0 == Self.yandexID } }
         }
-        let mediaIDs = Set(ids.filter { Self.isMediaBundle($0) })
+        let mediaIDs = Set(ids.filter { Self.isMediaBundle($0) || sessions[$0] != nil })
         let previousFocus = playbackFocus.selected
         let focused = playbackFocus.update(mediaIDs, current: activeBundleID,
                                            frontmost: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
@@ -398,6 +449,10 @@ final class MediaController {
         if let focused, !mediaIDs.contains(focused) { return }
         if focused == nil && !mediaIDs.isEmpty { return }
         let selected = focused ?? (ids.contains(activeBundleID) ? activeBundleID : ids.first)
+        if let selected, let snapshot = sessions[selected],
+           !isMediaRemoteActive || activeBundleID != selected {
+            applyMediaRemoteSnapshot(snapshot)
+        }
         if isMediaRemoteActive {
             guard let selected, selected != activeBundleID, !isPlaying || focused != nil else { return }
             isMediaRemoteActive = false
@@ -431,11 +486,9 @@ final class MediaController {
             if bundleChanged {
                 cancelSliderSeek()
                 fastRefreshTask?.cancel()
-                playerPause = .none
+                playerSync = .live
                 self.artwork = nil
-                self.lastArtworkURLString = nil
-                self.lastArtworkLookupKey = nil
-                self.lastArtworkDataHash = 0
+                invalidateArtworkRequests()
                 lastPlayerPosition = nil
                 self.duration = 0
                 self.position = 0
@@ -444,7 +497,7 @@ final class MediaController {
             }
 
             // Electron can keep the output device running indefinitely while paused.
-            if playerPause == .none { setPlayingState(true) }
+            if playerSync == .live || playerSync == .resumeRequested { setPlayingState(true) }
             self.hasActiveTrack = true
             self.activeBundleID = bundleID
             self.activeAppName = appName
@@ -453,9 +506,9 @@ final class MediaController {
                 self.source = isBrowser ? .browser : .otherApp
             }
 
-            if bundleChanged && isBrowser {
+            if bundleChanged {
                 title = "Playing in \(appName)"
-                artist = "Browser Audio"
+                artist = isBrowser ? "Browser Audio" : appName
                 album = ""
             }
 
@@ -466,7 +519,7 @@ final class MediaController {
             } else if self.title == "Nothing Playing" {
                 self.title = "Playing in \(appName)"
                 self.artist = isBrowser ? "Browser Media" : appName
-                if !isBrowser, let url = resolvedApp?.bundleURL {
+                if !isBrowser, !waitsForCover, let url = resolvedApp?.bundleURL {
                     self.artwork = NSWorkspace.shared.icon(forFile: url.path)
                 }
             }
@@ -474,7 +527,7 @@ final class MediaController {
             pendingAudioBundleID = ""
             consecutiveAudioTicks = 0
             if source == .browser || source == .youtube || source == .otherApp {
-                if playerPause == .requested { playerPause = .none }
+                if playerSync == .pauseRequested || playerSync == .resumeRequested { playerSync = .live }
                 if isPlaying {
                     setPlayingState(false)
                 }
@@ -492,21 +545,23 @@ final class MediaController {
 
     private func applyPlaybackCommand(_ playing: Bool) {
         let waitForPlayer = source == .otherApp && !isMediaRemoteActive
-            && activeBundleID == "ru.yandex.desktop.music" && AXIsProcessTrusted()
-        playerPause = !playing && waitForPlayer ? .requested : .none
+            && activeBundleID == Self.yandexID && AXIsProcessTrusted()
+        playerSync.applyCommand(playing: playing, trackPauseInAX: waitForPlayer)
         setPlayingState(playing)
     }
 
     private func applyPlayerState(_ info: YandexAXState, changedTrack: Bool) {
         guard let playing = info.isPlaying else { return }
-        if playerPause == .requested {
-            // The accessibility tree can still describe the song before the pause.
-            guard !playing || changedTrack || info.position > position + 1 else { return }
-        } else if Date() < manualPauseCooldownUntil {
-            return
+        if let resolved = playerSync.resolveAX(
+            reportedPlaying: playing,
+            currentlyPlaying: isPlaying,
+            isOccluded: info.isOccluded,
+            changedTrack: changedTrack,
+            positionAdvanced: info.position > position + 1,
+            inCooldown: Date() < manualPauseCooldownUntil
+        ) {
+            setPlayingState(resolved)
         }
-        playerPause = playing ? .none : .confirmed
-        setPlayingState(playing)
     }
 
     // Electron may return the same cached slider value while its window is covered.
@@ -522,18 +577,18 @@ final class MediaController {
         syncPosition(info.position, reset: false)
     }
 
-    private func syncPosition(_ value: Double, reset: Bool) {
+    private func syncPosition(_ value: Double, reset: Bool, paused: Bool = false) {
         if reset {
             lastPlayerPosition = nil
             seekPendingUntil = .distantPast
         }
         guard value.isFinite else { return }
         let sample = duration > 0 ? min(duration, max(0, value)) : max(0, value)
-        guard sliderSeek == nil, sample != lastPlayerPosition, Date() >= seekPendingUntil else { return }
+        guard sliderSeek == nil, (sample != lastPlayerPosition || paused), Date() >= seekPendingUntil else { return }
         let movedBack = lastPlayerPosition.map { sample < $0 - 1 } ?? false
         let initial = lastPlayerPosition == nil
         lastPlayerPosition = sample
-        guard initial || movedBack || sample > position + 1 || !isPlaying else { return }
+        guard initial || movedBack || sample > position + 1 || !isPlaying || paused else { return }
         position = sample
         lastProgressTick = ProcessInfo.processInfo.systemUptime
     }
@@ -566,10 +621,9 @@ final class MediaController {
         }
     }
 
-    private func notifyTrackChangedIfNeeded(previousTitle: String, newTitle: String) {
+    private func notifyTrackChanged(_ newTitle: String) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              trimmed != previousTitle,
               trimmed != "Nothing Playing",
               !trimmed.hasPrefix("Playing in "),
               trimmed != "Yandex Music",
@@ -596,7 +650,7 @@ final class MediaController {
             guard let self, self.hasActiveTrack, !self.activeBundleID.isEmpty,
                   let command = MediaRemoteBridge.Command(mediaKey: key),
                   self.source == .music || self.source == .spotify ||
-                  (self.source == .otherApp && (self.duration > 0 || self.isMediaRemoteActive))
+                  (self.source == .otherApp && (self.duration > 0 || self.isMediaRemoteActive || self.activeBundleID == Self.yandexID))
             else { return false }
             let target = self.activeBundleID
             Task { @MainActor [weak self] in
@@ -611,6 +665,41 @@ final class MediaController {
             return true
         }
         NotchLogger.log("Media", mediaKeyTap == nil ? "Media key routing unavailable" : "Media key routing enabled")
+    }
+
+    private func setupWakeObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleSystemWake()
+                }
+            }
+            wakeObservers.append(obs)
+        }
+    }
+
+    private func handleSystemWake() {
+        if let tap = mediaKeyTap {
+            if !tap.ensureEnabled() {
+                tap.invalidate()
+                mediaKeyTap = nil
+                installPlayerRouting()
+            }
+        } else {
+            installPlayerRouting()
+        }
+        sessions.stop()
+        audioClients = AudioClients()
+        lastProgressTick = ProcessInfo.processInfo.systemUptime
+        manualPauseCooldownUntil = .distantPast
+        seekPendingUntil = .distantPast
+        artworkRetryAfter = nil
+        lastBrowserQueryAt = .distantPast
+        NotchLogger.log("Media", "System woke — refreshed media state & key tap")
+        refreshMediaRemote()
+        pollActiveAudioProcesses()
+        refreshDedicatedPlayers()
     }
 
     private func setupHardwareMediaKeyMonitor() {
@@ -684,9 +773,8 @@ final class MediaController {
     }
 
     private func resolveOwningApplication(for proc: ActiveAudioProcess) -> NSRunningApplication? {
-        let running = NSWorkspace.shared.runningApplications
-
-        if let direct = running.first(where: { $0.processIdentifier == proc.pid }),
+        // Avoid fetching Launch Services properties for every process on every audio tick.
+        if let direct = NSRunningApplication(processIdentifier: proc.pid),
            let bid = direct.bundleIdentifier,
            !bid.contains("WebKit") && !bid.contains(".helper") {
             return direct
@@ -694,8 +782,8 @@ final class MediaController {
 
         if proc.bundleID.contains("WebKit") {
             let webkitBrowsers = ["com.duckduckgo.macos.browser", "com.apple.Safari", "com.kagi.kagimacOS"]
-            if let current = running.first(where: { $0.bundleIdentifier == activeBundleID }),
-               webkitBrowsers.contains(activeBundleID), isPlaying {
+            if isPlaying, webkitBrowsers.contains(activeBundleID),
+               let current = NSRunningApplication.runningApplications(withBundleIdentifier: activeBundleID).first {
                 return current
             }
             if let front = NSWorkspace.shared.frontmostApplication,
@@ -704,7 +792,7 @@ final class MediaController {
                 return front
             }
             for bid in webkitBrowsers {
-                if let app = running.first(where: { $0.bundleIdentifier == bid }) {
+                if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
                     return app
                 }
             }
@@ -712,12 +800,12 @@ final class MediaController {
 
         if let range = proc.bundleID.range(of: ".helper") {
             let base = String(proc.bundleID[..<range.lowerBound])
-            if let app = running.first(where: { $0.bundleIdentifier == base }) {
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: base).first {
                 return app
             }
         }
 
-        return running.first(where: { $0.bundleIdentifier == proc.bundleID })
+        return NSRunningApplication.runningApplications(withBundleIdentifier: proc.bundleID).first
     }
 
     private func friendlyName(for bundleID: String) -> String {
@@ -738,7 +826,7 @@ final class MediaController {
         appName: String,
         isBrowser: Bool
     ) {
-        let appIcon: NSImage? = isBrowser ? nil : app?.bundleURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+        let appIcon: NSImage? = isBrowser || waitsForCover ? nil : app?.bundleURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
         let axURL = (isBrowser && app != nil) ? Self.axBrowserURL(for: app!.processIdentifier) : nil
 
         // 0. For browsers, prefer the specific tab that is actively playing audio (speaker/mute icon)
@@ -763,7 +851,8 @@ final class MediaController {
            let axInfo = Self.readUniversalMediaAXState(for: app.processIdentifier, logDetails: yandexAXLogCount < 4, yandex: bundleID == Self.yandexID) {
             if yandexAXLogCount < 4 { yandexAXLogCount += 1 }
             let prevTitle = self.title
-            let trackChanged = (self.title != axInfo.title || self.artist != axInfo.artist)
+            let trackChanged = !axInfo.title.isEmpty && (prevTitle != axInfo.title ||
+                (!axInfo.artist.isEmpty && artist != appName && artist != axInfo.artist))
             self.source = .otherApp
             self.album = ""
             if !axInfo.title.isEmpty {
@@ -774,11 +863,12 @@ final class MediaController {
             } else if prevTitle != self.title || self.artist.isEmpty {
                 self.artist = appName
             }
-            applyPlayerState(axInfo, changedTrack: prevTitle != self.title)
-            if playerPause != .requested {
-                updatePlayerPosition(axInfo, changedTrack: prevTitle != self.title)
+            applyPlayerState(axInfo, changedTrack: trackChanged)
+            if playerSync != .pauseRequested {
+                updatePlayerPosition(axInfo, changedTrack: trackChanged)
             }
-            if isPlaying { notifyTrackChangedIfNeeded(previousTitle: prevTitle, newTitle: self.title) }
+            if trackChanged && waitsForCover { holdOutgoingCover() }
+            if isPlaying && trackChanged { notifyTrackChanged(title) }
             if !axInfo.title.isEmpty || axInfo.albumID != nil {
                 let query = axInfo.title.isEmpty ? "" : "\(axInfo.artist) \(axInfo.title)"
                 let preferYandex = bundleID.localizedCaseInsensitiveContains("yandex")
@@ -907,7 +997,7 @@ final class MediaController {
                 self.title = cleaned
                 self.artist = "YouTube · \(appName)"
             }
-            notifyTrackChangedIfNeeded(previousTitle: prevTitle, newTitle: self.title)
+            if prevTitle != title { notifyTrackChanged(title) }
 
             if let browserURL, let videoID = Self.extractYouTubeVideoID(from: browserURL) {
                 let thumbURL = "https://i.ytimg.com/vi/\(videoID)/hqdefault.jpg"
@@ -967,7 +1057,7 @@ final class MediaController {
         self.duration = 0
         self.position = 0
 
-        notifyTrackChangedIfNeeded(previousTitle: previousTitle, newTitle: title)
+        if previousTitle != title { notifyTrackChanged(title) }
         if let videoID = Self.extractYouTubeVideoID(from: tab.url) {
             let thumbURL = "https://i.ytimg.com/vi/\(videoID)/hqdefault.jpg"
             if thumbURL != lastArtworkURLString {
@@ -997,7 +1087,7 @@ final class MediaController {
         fastRefreshTask?.cancel()
         trackPeekTask?.cancel()
         isTrackChangePeekActive = false
-        playerPause = .none
+        playerSync = .live
         lastPlayerPosition = nil
         seekPendingUntil = .distantPast
         pauseGraceTask?.cancel()
@@ -1014,11 +1104,20 @@ final class MediaController {
         position = 0
         duration = 0
         artwork = nil
-        lastArtworkDataHash = 0
+        invalidateArtworkRequests()
+        isMediaRemoteActive = false
+    }
+
+    private func invalidateArtworkRequests() {
+        coverTimeout?.cancel()
+        coverTimeout = nil
+        artworkLookupTask?.cancel()
+        artworkLookupTask = nil
+        artworkRetryAfter = nil
+        lastArtworkDataHash = nil
         lastArtworkURLString = nil
         lastArtworkLookupKey = nil
         lastMusicArtworkTrackKey = nil
-        isMediaRemoteActive = false
     }
 
     // MARK: - YouTube Thumbnail Search & iTunes Public Artwork Search
@@ -1028,7 +1127,7 @@ final class MediaController {
         let key = "ytthumb:\(cleanTitle)"
         guard !cleanTitle.isEmpty, (key != lastArtworkLookupKey || self.artwork == nil) else { return }
         lastArtworkLookupKey = key
-        self.artwork = nil
+        if !waitsForCover { artwork = nil }
         self.lastArtworkURLString = nil
 
         guard let encoded = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -1055,7 +1154,7 @@ final class MediaController {
             await MainActor.run {
                 if self?.lastArtworkLookupKey == key && self?.source == .youtube {
                     self?.lastArtworkURLString = thumbURLString
-                    self?.artwork = img
+                    self?.acceptCover(img)
                 }
             }
         }
@@ -1095,7 +1194,7 @@ final class MediaController {
         artworkRetryAfter = nil
         lastArtworkLookupKey = key
         if let cached = coverCache.object(forKey: key as NSString) {
-            acceptCover(cached, key: key)
+            acceptCover(cached)
             return
         }
         if clearCurrentArtworkOnStart {
@@ -1128,12 +1227,11 @@ final class MediaController {
                       let image = NSImage(data: data), image.isValid else { continue }
                 guard !Task.isCancelled, let self, self.lastArtworkLookupKey == key else { return }
                 self.coverCache.setObject(image, forKey: key as NSString)
-                self.acceptCover(image, key: key)
+                self.acceptCover(image)
                 NotchLogger.log("Artwork", "loaded cover via \(provider)")
                 return
             }
             guard !Task.isCancelled, self?.lastArtworkLookupKey == key else { return }
-            if yandex != nil { self?.artwork = fallbackIcon }
             self?.artworkRetryAfter = Date().addingTimeInterval(yandex != nil ? 8 : 30)
             NotchLogger.log("Artwork", "no cover available, waiting before retry")
         }
@@ -1297,18 +1395,17 @@ final class MediaController {
         activeAppName = source.rawValue
         setPlayingState(state == "Playing")
         if let name, !name.isEmpty {
-            let previousTitle = self.title
             self.title = name
             self.artist = artist ?? ""
             self.album = album ?? ""
             self.hasActiveTrack = true
             if changed {
-                if source == .spotify {
-                    artwork = nil
-                    lastArtworkURLString = nil
-                }
-                if isPlaying { notifyTrackChangedIfNeeded(previousTitle: previousTitle, newTitle: name) }
+                invalidateArtworkRequests()
+                artwork = nil
+                if isPlaying { notifyTrackChanged(name) }
+                cancelSliderSeek()
                 self.position = 0
+                self.duration = 0
                 lastPlayerPosition = nil
                 refreshDedicatedPlayers()
             }
@@ -1371,18 +1468,18 @@ final class MediaController {
         guard !isMediaRemoteActive, acceptsDedicatedPlayer(source) else { return }
         activeBundleID = source == .music ? "com.apple.Music" : "com.spotify.client"
         activeAppName = source.rawValue
-        let prevTitle = self.title
         let changed = self.source != source || title != info.title || artist != info.artist || album != info.album
-        if changed && source == .spotify {
+        if changed {
+            cancelSliderSeek()
+            invalidateArtworkRequests()
             artwork = nil
-            lastArtworkURLString = nil
         }
         self.source = source
         self.title = info.title
         self.artist = info.artist
         self.album = info.album
         self.hasActiveTrack = !info.title.isEmpty
-        notifyTrackChangedIfNeeded(previousTitle: prevTitle, newTitle: info.title)
+        if changed && info.isPlaying { notifyTrackChanged(info.title) }
         setPlayingState(info.isPlaying)
         self.duration = info.duration
         syncPosition(info.position, reset: changed)
@@ -1393,7 +1490,7 @@ final class MediaController {
                 fetchArtwork(from: urlStr)
             }
         } else if source == .music {
-            let trackKey = "\(info.title)|\(info.artist)"
+            let trackKey = "\(info.title)|\(info.artist)|\(info.album)"
             if trackKey != lastMusicArtworkTrackKey {
                 lastMusicArtworkTrackKey = trackKey
                 fetchAppleMusicArtwork(trackKey: trackKey)
@@ -1403,7 +1500,8 @@ final class MediaController {
 
     private func fetchAppleMusicArtwork(trackKey: String) {
         Task.detached(priority: .utility) { [weak self] in
-            let tempPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("notchhub_music_art.dat")
+            let tempPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("notchhub-\(UUID().uuidString).dat")
+            defer { try? FileManager.default.removeItem(atPath: tempPath) }
             let script = """
             tell application "Music"
                 if (count of artworks of current track) > 0 then
@@ -1441,7 +1539,7 @@ final class MediaController {
                   let img = NSImage(data: data) else { return }
             await MainActor.run {
                 if self?.lastArtworkURLString == urlString {
-                    self?.artwork = img
+                    self?.acceptCover(img)
                 }
             }
         }
@@ -1471,9 +1569,9 @@ final class MediaController {
     }
 
     func seek(toFraction fraction: Double) {
-        let song = title
+        let song = (title, artist, album)
         routePlayback { [weak self] matches in
-            guard let self, self.title == song else { return }
+            guard let self, (self.title, self.artist, self.album) == song else { return }
             self.seek(toFraction: fraction, system: matches)
         }
     }
@@ -1815,6 +1913,36 @@ final class MediaController {
         let duration: Double
         let isPlaying: Bool?
         let albumID: String?
+        let isOccluded: Bool
+    }
+
+    private static func isAppWindowOccluded(for pid: pid_t) -> Bool {
+        if let app = NSRunningApplication(processIdentifier: pid), app.isHidden {
+            return true
+        }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        var covers: [CGRect] = []
+        for w in list {
+            guard let ownerPID = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let layer = w[kCGWindowLayer as String] as? Int,
+                  layer == 0,
+                  let boundsDict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.width > 1, rect.height > 1 else {
+                continue
+            }
+            if ownerPID == pid {
+                return WindowOcclusion.isCovered(target: rect, byAbove: covers)
+            }
+            let alpha = (w[kCGWindowAlpha as String] as? Double) ?? 1.0
+            if alpha >= 0.99 {
+                covers.append(rect)
+            }
+        }
+        // App has no visible onscreen layer-0 window (minimized or on another Space).
+        return true
     }
 
     private static func readUniversalMediaAXState(for pid: pid_t, logDetails: Bool, yandex: Bool = false) -> YandexAXState? {
@@ -1832,6 +1960,7 @@ final class MediaController {
 
         var sliderPos: Double = 0
         var sliderDur: Double = 0
+        var explicitTimePair: (position: Double, duration: Double)?
         var timeValues: [Double] = []
         var isPlaying: Bool?
         // Always take the LAST matching Track / Artist in DOM order:
@@ -1859,7 +1988,7 @@ final class MediaController {
             guard trimmed.count >= 2, trimmed.count <= 140 else { return false }
             let lower = trimmed.lowercased()
             if uiNoise.contains(lower) { return false }
-            if parseTimeString(trimmed) != nil || parseHumanDuration(trimmed) != nil { return false }
+            if YandexPlayer.parseTimePair(trimmed) != nil || YandexPlayer.parseSingleDuration(trimmed) != nil { return false }
             // Ignore version badges like "5.131.0" or pure numbers
             if trimmed.range(of: #"^\d+(\.\d+)*$"#, options: .regularExpression) != nil { return false }
             if lower.contains("эту новинку стоит послушать") || lower.contains("worth listening") { return false }
@@ -1937,16 +2066,17 @@ final class MediaController {
                     if maxVal > 10, timeline {
                         sliderDur = maxVal
                         sliderPos = curVal
+                    } else if timeline, let pair = YandexPlayer.parseTimePair(vStr) ?? YandexPlayer.parseTimePair(d) {
+                        explicitTimePair = pair
                     }
                 } else if role == "AXButton" {
-                    let combined = "\(t) \(d)".lowercased()
-                    if combined == "pause" || combined == "пауза"
-                        || combined.contains("pause") || combined.contains("пауза") {
-                        isPlaying = true
-                        sawTransportButton = true
-                    } else if combined == "play" || combined == "воспроизвести" || combined == "играть"
-                        || combined.contains("play") || combined.contains("воспроизвести") {
-                        if isPlaying == nil { isPlaying = false }
+                    let combined = "\(t) \(d)"
+                    if let playingState = YandexPlayer.transportButtonPlayingState(for: combined) {
+                        if playingState {
+                            isPlaying = true
+                        } else if isPlaying == nil {
+                            isPlaying = false
+                        }
                         sawTransportButton = true
                     } else if !sawTransportButton {
                         let label = !t.isEmpty ? t : d
@@ -1957,7 +2087,9 @@ final class MediaController {
                     }
                 } else if role == "AXGroup" || role == "AXStaticText" || role == "AXLink" {
                     let candidate = !d.isEmpty ? d : (!vStr.isEmpty ? vStr : t)
-                    if let secs = parseTimeString(candidate) ?? parseHumanDuration(candidate) {
+                    if let pair = YandexPlayer.parseTimePair(candidate) {
+                        explicitTimePair = pair
+                    } else if let secs = YandexPlayer.parseSingleDuration(candidate) {
                         timeValues.append(secs)
                     } else if role == "AXStaticText", !sawTransportButton, isPlausibleTrackText(candidate) {
                         recentPlayerTexts.append(candidate)
@@ -1977,11 +2109,11 @@ final class MediaController {
 
         walk(window, depth: 0)
 
-        if yandex, let current = player.title, !current.isEmpty {
-            foundTitle = current
-            if let artist = player.artist { foundArtist = artist }
-        }
-        if foundTitle.isEmpty {
+        if yandex && player.foundPlayer {
+            // The generic parser also sees unrelated playlist links and cover descriptions.
+            foundTitle = player.title ?? ""
+            foundArtist = player.artist ?? ""
+        } else if foundTitle.isEmpty {
             if !imageCoverTitle.isEmpty {
                 foundTitle = imageCoverTitle
             } else if !yandex, sawTransportButton, !recentPlayerTexts.isEmpty {
@@ -2010,6 +2142,9 @@ final class MediaController {
         if sliderDur > 0 {
             dur = sliderDur
             pos = sliderPos
+        } else if let explicitTimePair {
+            dur = explicitTimePair.duration
+            pos = explicitTimePair.position
         } else if timeValues.count >= 2 {
             // Take the last pair of time values (belonging to the active player bar)
             pos = timeValues[timeValues.count - 2]
@@ -2019,42 +2154,17 @@ final class MediaController {
             pos = 0
         }
 
+        let resolvedPlaying = yandex ? (player.isPlaying ?? isPlaying) : isPlaying
+        let occluded = isAppWindowOccluded(for: pid)
+
         if logDetails {
-            NotchLogger.log("UniversalAX", "track=\(!foundTitle.isEmpty) timelineTitle=\(player.title != nil) album=\(player.albumID != nil) duration=\(Int(dur))")
+            NotchLogger.log("UniversalAX", "track=\(!foundTitle.isEmpty) timelineTitle=\(player.title != nil) album=\(player.albumID != nil) duration=\(Int(dur)) occluded=\(occluded)")
         }
 
-        if foundTitle.isEmpty && player.albumID == nil && dur == 0 && isPlaying == nil {
+        if foundTitle.isEmpty && player.albumID == nil && dur == 0 && resolvedPlaying == nil {
             return nil
         }
-        return YandexAXState(title: foundTitle, artist: foundArtist, position: pos, duration: dur, isPlaying: isPlaying, albumID: player.albumID)
-    }
-
-    private static func parseHumanDuration(_ text: String) -> Double? {
-        let lower = text.lowercased()
-        guard lower.contains("second") || lower.contains("minute") || lower.contains("секунд") || lower.contains("минут") else {
-            return nil
-        }
-        let pattern = #"(\d+)\s*(hour|час|minute|минут|second|секунд)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(lower.startIndex..<lower.endIndex, in: lower)
-        let matches = regex.matches(in: lower, range: range)
-        guard !matches.isEmpty else { return nil }
-        var total: Double = 0
-        for m in matches {
-            guard m.numberOfRanges >= 3,
-                  let numRange = Range(m.range(at: 1), in: lower),
-                  let unitRange = Range(m.range(at: 2), in: lower),
-                  let val = Double(lower[numRange]) else { continue }
-            let unit = lower[unitRange]
-            if unit.hasPrefix("hour") || unit.hasPrefix("час") {
-                total += val * 3600
-            } else if unit.hasPrefix("minute") || unit.hasPrefix("минут") {
-                total += val * 60
-            } else {
-                total += val
-            }
-        }
-        return total > 0 ? total : nil
+        return YandexAXState(title: foundTitle, artist: foundArtist, position: pos, duration: dur, isPlaying: resolvedPlaying, albumID: player.albumID, isOccluded: occluded)
     }
 
     private static func axPlayingBrowserTabTitle(for pid: pid_t) -> String? {
@@ -2216,13 +2326,13 @@ final class MediaController {
                 var dRef: CFTypeRef?
                 AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &tRef)
                 AXUIElementCopyAttributeValue(el, kAXDescriptionAttribute as CFString, &dRef)
-                let label = "\(tRef as? String ?? "") \(dRef as? String ?? "")".lowercased()
+                let labels = [tRef as? String, dRef as? String].compactMap { $0?.lowercased() }
+                let label = labels.joined(separator: " ")
 
                 let matches: Bool
                 switch kind {
                 case .playPause:
-                    matches = label.contains("pause") || (label.contains("play") && !label.contains("playlist") && !label.contains("player"))
-                        || label.contains("пауза") || label.contains("воспроизвести") || label.contains("играть")
+                    matches = labels.contains { YandexPlayer.transportButtonPlayingState(for: $0) != nil }
                 case .next:
                     matches = label.contains("next") || label.contains("следующ") || label.contains("вперёд")
                 case .previous:
@@ -2244,17 +2354,6 @@ final class MediaController {
         }
 
         return findAndPress(window, depth: 0)
-    }
-
-    private static func parseTimeString(_ text: String) -> Double? {
-        let parts = text.split(separator: ":")
-        guard parts.count == 2 || parts.count == 3 else { return nil }
-        let nums = parts.compactMap { Int($0) }
-        guard nums.count == parts.count else { return nil }
-        if nums.count == 2 {
-            return Double(nums[0] * 60 + nums[1])
-        }
-        return Double(nums[0] * 3600 + nums[1] * 60 + nums[2])
     }
 
     private static func axYandexTrackQuery(for pid: pid_t) -> String? {

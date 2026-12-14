@@ -7,7 +7,7 @@ struct MediaRemoteSnapshot: Sendable {
     let album: String
     let duration: Double
     let elapsedTime: Double
-    let timestamp: Date?
+    var timestamp: Date?
     let playbackRate: Double
     let isPlaying: Bool
     let artworkData: Data?

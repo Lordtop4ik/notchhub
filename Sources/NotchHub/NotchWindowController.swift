@@ -223,6 +223,7 @@ final class NotchWindowController {
     private var localMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var resignKeyObserver: NSObjectProtocol?
+    private var wakeObservers: [NSObjectProtocol] = []
     private var previousApp: NSRunningApplication?
     private var activationTask: Task<Void, Never>?
     private var lastObservedDragPasteboardCount: Int = NSPasteboard(name: .drag).changeCount
@@ -796,6 +797,20 @@ final class NotchWindowController {
                     self.state.collapseIfUnpinned()
                 }
             }
+        }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let screen = self.targetScreen()
+                    self.updateNotchGeometry(for: screen)
+                    self.panel.setFrame(self.fixedPanelFrame(on: screen), display: true)
+                    self.panel.orderFrontRegardless()
+                }
+            }
+            wakeObservers.append(obs)
         }
     }
 }

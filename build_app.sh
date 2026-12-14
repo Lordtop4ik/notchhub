@@ -6,6 +6,14 @@ APP_NAME="NotchHub"
 BUILD_DIR="$ROOT_DIR/.build/release"
 APP_BUNDLE="${OUTPUT_DIR:-$ROOT_DIR/dist}/${APP_NAME}.app"
 
+# Pin the local certificate outside the checkout. Never silently change a configured signer.
+identity_file="$HOME/Library/Application Support/NotchHub/Signing/identity"
+identity="${NOTCHHUB_SIGN_IDENTITY:-}"
+if [[ -z "$identity" && -f "$identity_file" ]]; then
+    identity=$(cat "$identity_file")
+    [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Invalid signing fingerprint in $identity_file" >&2; exit 1; }
+fi
+
 cd "$ROOT_DIR"
 swift build -c release
 
@@ -16,6 +24,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
+cp Resources/NowPlaying.js "$APP_BUNDLE/Contents/Resources/"
 cp .build/checkouts/Sparkle/LICENSE "$APP_BUNDLE/Contents/Resources/Sparkle-LICENSE.txt"
 mkdir -p "$APP_BUNDLE/Contents/Frameworks"
 ditto "$BUILD_DIR/Sparkle.framework" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
@@ -45,9 +54,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.5</string>
+    <string>1.0.6</string>
     <key>CFBundleVersion</key>
-    <string>7</string>
+    <string>8</string>
     <key>SUFeedURL</key>
     <string>https://github.com/Lordtop4ik/notchhub/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
@@ -94,5 +103,11 @@ if [[ "${UPLOAD_SYMBOLS:-0}" == 1 ]]; then
     sentry-cli debug-files upload --wait "$symbols"
 fi
 
-codesign --force --deep --sign - "$APP_BUNDLE"
+if [[ -z "$identity" || "$identity" == "-" ]]; then
+    codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    # Keep Sparkle's existing nested signatures intact.
+    codesign --force --sign "$identity" "$APP_BUNDLE"
+fi
+codesign --verify --deep --strict "$APP_BUNDLE"
 echo "Built: $APP_BUNDLE"

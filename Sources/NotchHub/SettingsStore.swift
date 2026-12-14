@@ -212,16 +212,18 @@ final class SettingsStore {
     var onDownloadsChanged: ((Bool) -> Void)?
     private let downloadIdentity: Data?
 
-    // Ad-hoc builds can lose file access after signing again. An old default of
-    // true is not consent to prompt at launch with a new code identity.
+    // Bind opt-in to the same code requirement macOS uses across updates.
+    // For ad-hoc builds the requirement still identifies just one binary.
     private static func signingIdentity() -> Data? {
         var code: SecCode?
         var signed: SecStaticCode?
-        var info: CFDictionary?
+        var requirement: SecRequirement?
+        var data: CFData?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
               SecCodeCopyStaticCode(code, [], &signed) == errSecSuccess, let signed,
-              SecCodeCopySigningInformation(signed, [], &info) == errSecSuccess else { return nil }
-        return (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+              SecCodeCopyDesignatedRequirement(signed, [], &requirement) == errSecSuccess, let requirement,
+              SecRequirementCopyData(requirement, [], &data) == errSecSuccess else { return nil }
+        return data as Data?
     }
 
     var liveDownloads: Bool {

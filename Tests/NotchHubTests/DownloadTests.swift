@@ -191,6 +191,8 @@ struct DownloadMonitoringTests {
         settings.onDownloadsChanged = { transitions.append($0) }
         settings.liveDownloads = true
         #expect(SettingsStore(defaults: defaults).liveDownloads)
+        defaults.set(Data("different signer".utf8), forKey: "nh.downloadConsent")
+        #expect(!SettingsStore(defaults: defaults).liveDownloads)
         settings.resetAllSettings()
         #expect(transitions == [true, false])
         #expect(!SettingsStore(defaults: defaults).liveDownloads)

@@ -5,6 +5,7 @@ import AppKit
 final class MediaKeyTap {
     private static weak var current: MediaKeyTap?
     private var port: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
     private var captured: Set<Int> = []
     private let route: (Int) -> Bool
 
@@ -30,9 +31,33 @@ final class MediaKeyTap {
             }, userInfo: nil
         ), let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return nil }
         self.port = port
+        self.runLoopSource = source
         Self.current = self
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
+    }
+
+    /// Re-enables the tap after system sleep/wake. Returns false if the Mach port was invalidated.
+    @discardableResult
+    func ensureEnabled() -> Bool {
+        captured.removeAll()
+        guard let port, CFMachPortIsValid(port) else { return false }
+        CGEvent.tapEnable(tap: port, enable: true)
+        return CGEvent.tapIsEnabled(tap: port)
+    }
+
+    func invalidate() {
+        captured.removeAll()
+        if let port {
+            CGEvent.tapEnable(tap: port, enable: false)
+            CFMachPortInvalidate(port)
+        }
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        port = nil
+        runLoopSource = nil
+        if Self.current === self { Self.current = nil }
     }
 
     private func handle(_ data: Int) -> Bool {

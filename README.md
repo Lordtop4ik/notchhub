@@ -6,8 +6,7 @@ NotchHub puts playback controls, a file tray and small widgets at the top of you
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS | [1.0.3 · Stable · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.3/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
-| macOS | [1.0.5 · Preview · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.5/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
+| macOS | [1.0.6 · Stable · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.6/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
 | Linux | [1.0.12 · Pre-release · DEB](https://github.com/Lordtop4ik/notchhub/releases/download/linux-v1.0.12/notchhub_1.0.12_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
 
 Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
@@ -45,7 +44,7 @@ In **Settings → General**, set independent volume and brightness key steps fro
 
 ### Updates and downloads
 
-Install **1.0.3** from the DMG once if you use an older build. Open **Settings → General → Software Updates** and click **Check Now** or let NotchHub check daily in the background. Daily checks are on by default and can be turned off here. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from the stable channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
+If you are on the development feed, install **1.0.6** from the DMG once. Open **Settings → General → Software Updates** and click **Check Now** or let NotchHub check daily in the background. Daily checks are on by default and can be turned off here. NotchHub uses [Sparkle](https://sparkle-project.org/) to verify the signed feed and update from the stable channel. You choose when to install and restart. Keep the app in Applications, outside the mounted DMG.
 
 Hover over a transfer for speed and downloaded bytes. If the source publishes a reliable total through macOS, the ring shows progress and the details include a percentage and estimated time remaining. For concurrent transfers, each file must have a known total. A pause alone never triggers a completion checkmark.
 
@@ -78,7 +77,7 @@ swift test
 ./build_dmg.sh
 ```
 
-For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.3`. Use a separate `linux-v1.0.12` pre-release for Linux. Never commit the private key.
+For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.6`. Use a separate `linux-v1.0.12` pre-release for Linux. Never commit the private key.
 
 The Linux package builder uses the Python standard library. Running the desktop app requires PyQt6 and D-Bus.
 
@@ -89,7 +88,7 @@ python3 linux/build_deb.py
 
 Find the build outputs in `dist/`. The combined project lives on `main`, with `dev-macos` and `dev-linux` for platform work.
 
-### Privacy (macOS 1.0.5 and Linux 1.0.12)
+### Privacy (macOS 1.0.6 and Linux 1.0.12)
 
 Daily update checks, crash reporting and usage analytics are on by default from first launch. Change each option in **Settings → General**. Existing opt-outs are preserved.
 

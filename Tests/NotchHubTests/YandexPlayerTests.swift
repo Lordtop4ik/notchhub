@@ -113,3 +113,145 @@ import Testing
     song["artists"] = [["name": "Earth, Wind & Fire Tribute Band"]]
     #expect(track.matchedCover(in: [song]) == nil)
 }
+
+@Test func compactPlayerTrackLinkProvidesAlbumID() {
+    var player = YandexPlayer()
+    player.visit(role: "AXGroup", label: "Player", depth: 10)
+    player.visit(role: "AXSlider", label: "Manage time code", depth: 11, timeline: true)
+    player.visit(role: "AXLink", label: "Track Rain and Thunder", depth: 13,
+                 url: URL(string: "music-application://desktop/album/track?albumId=22216230&trackId=103699367"))
+    player.visit(role: "AXLink", label: "Artist White Noise", depth: 13,
+                 url: URL(string: "music-application://desktop/artist?artistId=15773924"))
+    #expect(player.title == "Rain and Thunder")
+    #expect(player.artist == "White Noise")
+    #expect(player.albumID == "22216230")
+}
+
+@Test func myVibeSplitStaticTextExtractsArtistAndTitle() {
+    var player = YandexPlayer()
+    player.visit(role: "AXGroup", label: "Player", depth: 14)
+    player.visit(role: "AXLink", label: "Single Молчу", depth: 17,
+                 url: URL(string: "music-application://desktop/album?albumId=36655833"))
+    player.visit(role: "AXStaticText", label: "HOLLYFLAME —", depth: 20)
+    player.visit(role: "AXStaticText", label: "Молчу", depth: 20)
+    player.visit(role: "AXSlider", label: "Manage time code", depth: 18, timeline: true)
+    #expect(player.artist == "HOLLYFLAME")
+    #expect(player.title == "Молчу")
+    #expect(player.albumID == "36655833")
+}
+
+@Test func slashSeparatedTimePairsKeepPositionAndDurationStable() {
+    let compact = YandexPlayer.parseTimePair("14 seconds / 2 minutes,")
+    #expect(compact?.position == 14)
+    #expect(compact?.duration == 120)
+
+    let myVibe = YandexPlayer.parseTimePair("4 seconds /  2 minutes, 29 seconds")
+    #expect(myVibe?.position == 4)
+    #expect(myVibe?.duration == 149)
+
+    let atStart = YandexPlayer.parseTimePair("/ 2 minutes,")
+    #expect(atStart?.position == 0)
+    #expect(atStart?.duration == 120)
+
+    let russian = YandexPlayer.parseTimePair("1 минута 5 секунд / 3 минуты 20 секунд")
+    #expect(russian?.position == 65)
+    #expect(russian?.duration == 200)
+
+    let clock = YandexPlayer.parseTimePair("0:14 / 2:00")
+    #expect(clock?.position == 14)
+    #expect(clock?.duration == 120)
+
+    // Combined slash labels must never be summed into a single bogus duration.
+    #expect(YandexPlayer.parseSingleDuration("14 seconds / 2 minutes,") == nil)
+    #expect(YandexPlayer.parseSingleDuration("2 minutes,") == 120)
+}
+
+@Test func yandexPlayerTransportStateIgnoresQueueAndTrackListButtons() {
+    var player = YandexPlayer()
+    player.visit(role: "AXButton", label: "Pause", depth: 13)
+    player.visit(role: "AXGroup", label: "Player", depth: 10)
+    player.visit(role: "AXButton", label: "Fullscreen player", depth: 14)
+    player.visit(role: "AXButton", label: "Playback", depth: 12)
+    player.visit(role: "AXButton", label: "Playback queue", depth: 12)
+    #expect(player.isPlaying == false)
+
+    player.visit(role: "AXButton", label: "Pause", depth: 12)
+    player.visit(role: "AXButton", label: "Playback queue", depth: 12)
+    #expect(player.isPlaying == true)
+
+    #expect(YandexPlayer.transportButtonPlayingState(for: "Playback queue") == nil)
+    #expect(YandexPlayer.transportButtonPlayingState(for: "Fullscreen player") == nil)
+    #expect(YandexPlayer.transportButtonPlayingState(for: "Pause") == true)
+    #expect(YandexPlayer.transportButtonPlayingState(for: "Playback") == false)
+}
+
+@Test func windowOcclusionDetectsFullAndPartialCoverage() {
+    let yandex = CGRect(x: 95, y: 44, width: 1280, height: 800)
+    let fullFront = CGRect(x: 0, y: 33, width: 1470, height: 842)
+    let partialFront = CGRect(x: 0, y: 33, width: 700, height: 842)
+    let rightHalf = CGRect(x: 700, y: 33, width: 770, height: 842)
+
+    #expect(!WindowOcclusion.isCovered(target: yandex, byAbove: []))
+    #expect(!WindowOcclusion.isCovered(target: yandex, byAbove: [partialFront]))
+    #expect(WindowOcclusion.isCovered(target: yandex, byAbove: [fullFront]))
+    #expect(WindowOcclusion.isCovered(target: yandex, byAbove: [partialFront, rightHalf]))
+}
+
+@Test func occludedFrozenAXDoesNotForceResumeBackToPaused() {
+    var sync = ElectronPlaybackSync.confirmedPaused
+    // User presses Play while Yandex Music is occluded behind another window.
+    sync.applyCommand(playing: true, trackPauseInAX: true)
+    #expect(sync == .resumeRequested)
+
+    // Occluded AX still reports frozen "Playback" (false) after cooldown expires.
+    let staleAfterResume = sync.resolveAX(
+        reportedPlaying: false, currentlyPlaying: true, isOccluded: true,
+        changedTrack: false, positionAdvanced: false, inCooldown: false
+    )
+    #expect(staleAfterResume == nil)
+    #expect(sync == .resumeRequested)
+
+    // User presses Pause while still occluded -> must accept pause cleanly.
+    sync.applyCommand(playing: false, trackPauseInAX: true)
+    #expect(sync == .pauseRequested)
+    let confirmedPause = sync.resolveAX(
+        reportedPlaying: false, currentlyPlaying: false, isOccluded: true,
+        changedTrack: false, positionAdvanced: false, inCooldown: false
+    )
+    #expect(confirmedPause == false)
+    #expect(sync == .confirmedPaused)
+
+    // Live playback started while occluded must not be killed by frozen false AX.
+    sync = .live
+    #expect(sync.resolveAX(
+        reportedPlaying: false, currentlyPlaying: true, isOccluded: true,
+        changedTrack: false, positionAdvanced: false, inCooldown: false
+    ) == nil)
+
+    // Once uncovered, live AX false confirms pause.
+    #expect(sync.resolveAX(
+        reportedPlaying: false, currentlyPlaying: true, isOccluded: false,
+        changedTrack: false, positionAdvanced: false, inCooldown: false
+    ) == false)
+    #expect(sync == .confirmedPaused)
+}
+
+@Test func sidebarTimelineCannotReplaceCurrentSong() {
+    var player = YandexPlayer()
+    player.visit(role: "AXGroup", label: "Плеер", depth: 7)
+    player.visit(role: "AXStaticText", label: "Current", depth: 10)
+    player.visit(role: "AXSlider", label: "Таймкод", depth: 9, timeline: true)
+    player.visit(role: "AXGroup", label: "Recommendations", depth: 7)
+    player.visit(role: "AXLink", label: "Track Other", depth: 10)
+    player.visit(role: "AXStaticText", label: "Unrelated", depth: 10)
+    player.visit(role: "AXSlider", label: "Seek", depth: 9, timeline: true)
+    #expect(player.title == "Current")
+}
+
+@Test func transportIgnoresPlaybackSettings() {
+    for label in ["Autoplay", "Replay", "Display lyrics", "Playback speed", "Replay gain", "Скорость воспроизведения"] {
+        #expect(YandexPlayer.transportButtonPlayingState(for: label) == nil)
+    }
+    #expect(YandexPlayer.transportButtonPlayingState(for: "Pause track") == true)
+    #expect(YandexPlayer.transportButtonPlayingState(for: "Play track") == false)
+}

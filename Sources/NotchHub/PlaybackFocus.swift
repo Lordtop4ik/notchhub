@@ -32,3 +32,18 @@ struct PlaybackFocus {
         return selected
     }
 }
+
+/// Only subscribe after two consecutive output samples. Keep subscriptions
+/// through one buffer underrun and while the selected player is paused.
+struct AudioClients {
+    private var previous: Set<String> = []
+    private var observed: Set<String> = []
+
+    mutating func update(_ active: Set<String>, retaining current: String?) -> Set<String> {
+        observed.formIntersection(previous.union(active))
+        observed.formUnion(previous.intersection(active))
+        if let current { observed.insert(current) }
+        previous = active
+        return observed
+    }
+}
