@@ -1,7 +1,61 @@
 import AppKit
 import SwiftUI
+import QuickLookUI
 
-final class NotchPanel: NSPanel {
+final class NotchPanel: NSPanel, @MainActor QLPreviewPanelDataSource {
+    private var previewURLs: [URL] = []
+    private var isClosingPreview = false
+    private var pendingPreview: [URL]?
+
+    func preview(_ urls: [URL]) {
+        guard !urls.isEmpty, let preview = QLPreviewPanel.shared() else { return }
+        // Quick Look keeps the panel visible until its closing animation finishes.
+        if isClosingPreview {
+            pendingPreview = urls
+            return
+        }
+        previewURLs = urls
+        preview.updateController()
+        preview.reloadData()
+        preview.currentPreviewItemIndex = 0
+        preview.makeKeyAndOrderFront(nil)
+    }
+
+    func dismissPreview(_ preview: QLPreviewPanel) {
+        isClosingPreview = true
+        preview.orderOut(nil)
+    }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        MainActor.assumeIsolated { !previewURLs.isEmpty }
+    }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated { panel.dataSource = self }
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = nil
+            previewURLs = []
+            isClosingPreview = false
+            if let urls = pendingPreview {
+                pendingPreview = nil
+                Task { @MainActor in
+                    if self.isKeyWindow { self.preview(urls) }
+                }
+            }
+        }
+    }
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        previewURLs.count
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
+        previewURLs[index] as NSURL
+    }
+
     var onKeyEvent: ((NSEvent) -> Bool)?
 
     override var canBecomeKey: Bool { true }
@@ -383,6 +437,13 @@ final class NotchWindowController {
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        if let preview = event.window as? QLPreviewPanel {
+            if event.keyCode == 49 || event.keyCode == 53 {
+                if !event.isARepeat { panel.dismissPreview(preview) }
+                return true
+            }
+            return false
+        }
         guard state.isExpanded else { return false }
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -469,8 +530,8 @@ final class NotchWindowController {
             return true
         }
 
-        if event.keyCode == 49, let first = tray.selectedItems.first {
-            tray.openFile(first)
+        if event.keyCode == 49, !tray.selectedIDs.isEmpty {
+            if !event.isARepeat { panel.preview(tray.selectedItems.map(\.url)) }
             return true
         }
 
