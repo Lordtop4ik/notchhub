@@ -155,7 +155,7 @@ private final class NotchDropContainerView: NSView {
                     atDestination: destDir,
                     options: [:],
                     operationQueue: promiseQueue
-                ) { fileURL, error in
+                ) { @Sendable fileURL, error in
                     let result = error == nil ? fileURL : nil
                     Task { @MainActor in
                         drop.received(result, from: index)

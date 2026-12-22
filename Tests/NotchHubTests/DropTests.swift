@@ -44,7 +44,12 @@ struct DropTests {
     }
 
     @Test func imageForAirDropDoesNotEnterTray() throws {
-        let tray = FileTrayManager()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tray = FileTrayManager(defaults: defaults, storageDirectory: dir)
         let original = tray.items
         let data = Data([1, 2, 3])
         let url = try #require(tray.saveImageData(data, addToTray: false))

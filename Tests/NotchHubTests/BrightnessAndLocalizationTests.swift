@@ -123,7 +123,9 @@ struct BrightnessAndLocalizationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SettingsStore(defaults: defaults)
         var requests: [String] = []
-        let view = SettingsView(settings: store, tray: FileTrayManager(), onOpenOnboarding: {},
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let view = SettingsView(settings: store, tray: FileTrayManager(defaults: defaults, storageDirectory: dir), onOpenOnboarding: {},
                                 onEnableMirror: { requests.append("camera") },
                                 onEnableCalendar: { requests.append("calendar") })
         #expect(!view.mirrorBinding.wrappedValue && !view.calendarBinding.wrappedValue)

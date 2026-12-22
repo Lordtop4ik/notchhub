@@ -9,10 +9,10 @@ struct TrayRenderTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let tray = FileTrayManager(defaults: defaults)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        let tray = FileTrayManager(defaults: defaults, storageDirectory: dir.appendingPathComponent("TrayFiles"))
         tray.items = try (0..<12).map { index in
             let url = dir.appendingPathComponent("File-\(index).txt")
             try Data().write(to: url)

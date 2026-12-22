@@ -40,15 +40,27 @@ final class FileTrayManager {
     private var statusClearTask: Task<Void, Never>?
     private var pulseClearTask: Task<Void, Never>?
 
-    init(defaults: UserDefaults = .standard) {
+    private struct TraySnapshot: Codable {
+        let revision: Int
+        let paths: [String]
+        let dismissed: Set<String>
+    }
+
+    private let snapshotKey = "nh.traySnapshot.v3"
+    private var snapshotURL: URL { dropStorageDirectory.appendingPathComponent(".tray-v3.plist") }
+    private var dismissed = Set<String>()
+    private var revision = 0
+    private var storageReady = false
+
+    init(defaults: UserDefaults = .standard, storageDirectory: URL? = nil) {
         self.defaults = defaults
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = appSupport
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let dir = storageDirectory ?? appSupport
             .appendingPathComponent("NotchHub", isDirectory: true)
             .appendingPathComponent("TrayFiles", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.dropStorageDirectory = dir
+        self.dropStorageDirectory = dir.standardizedFileURL
         restorePersistedItems()
     }
 
@@ -78,8 +90,8 @@ final class FileTrayManager {
             }
         }
         if addedCount > 0 || movedCount > 0 {
-            Diagnostics.shared.record(.tray_add)
             persistItems()
+            Diagnostics.shared.record(.tray_add)
             triggerDropPulse()
             if addedCount > 0 {
                 showStatus(addedCount == 1 ? "Saved 1 file" : "Saved \(addedCount) files")
@@ -222,6 +234,9 @@ final class FileTrayManager {
     }
 
     private func removeItems(_ ids: Set<UUID>) {
+        for item in items where ids.contains(item.id) && isStoredCopy(item.url) {
+            dismissed.insert(item.url.lastPathComponent)
+        }
         items.removeAll { ids.contains($0.id) }
         selectedIDs.subtract(ids)
         if let focus = selectionFocusID, ids.contains(focus) {
@@ -255,9 +270,8 @@ final class FileTrayManager {
     }
 
     func clearAll() {
-        items.removeAll()
+        removeItems(Set(items.map(\.id)))
         clearSelection()
-        persistItems()
     }
 
     func openInFinder(_ item: TrayFileItem) {
@@ -308,25 +322,74 @@ final class FileTrayManager {
 
     // MARK: - Persistence
 
+    private func isStoredCopy(_ url: URL) -> Bool {
+        url.deletingLastPathComponent().path == dropStorageDirectory.path
+    }
+
     private func persistItems() {
         let paths = items.map { $0.url.path }
+        guard storageReady else {
+            defaults.set(paths, forKey: persistenceKey)
+            return
+        }
+        for item in items where isStoredCopy(item.url) {
+            dismissed.remove(item.url.lastPathComponent)
+        }
+        revision += 1
+        let snapshot = TraySnapshot(revision: revision, paths: paths, dismissed: dismissed)
         defaults.set(paths, forKey: persistenceKey)
+        guard let data = try? PropertyListEncoder().encode(snapshot) else { return }
+        do {
+            try data.write(to: snapshotURL, options: .atomic)
+        } catch {
+            NotchLogger.log("Tray", "Could not save Tray snapshot")
+            showStatus("Could not save Tray")
+        }
+        defaults.set(data, forKey: snapshotKey)
     }
 
     private func restorePersistedItems() {
-        // Previous versions stored the newest drop first.
-        guard let paths = defaults.stringArray(forKey: persistenceKey)
-            ?? defaults.stringArray(forKey: "nh.trayFilePaths.v1").map({ Array($0.reversed()) })
-        else { return }
         let fm = FileManager.default
-        let valid = paths.compactMap { path -> TrayFileItem? in
-            // Restoring an external reference must not probe a protected folder at launch.
-            let isManaged = path.hasPrefix(dropStorageDirectory.path + "/")
-            guard !isManaged || fm.fileExists(atPath: path) else { return nil }
-            let url = URL(filePath: path, directoryHint: .inferFromPath)
-            return TrayFileItem(url: url, isManagedCopy: isManaged)
+        let decoder = PropertyListDecoder()
+        let disk = try? decoder.decode(TraySnapshot.self, from: Data(contentsOf: snapshotURL))
+        let backup = defaults.data(forKey: snapshotKey).flatMap {
+            try? decoder.decode(TraySnapshot.self, from: $0)
         }
-        items = valid
+        // A crash can interrupt the second write, or the disk may have been unavailable.
+        let snapshot = [disk, backup].compactMap { $0 }.max { $0.revision < $1.revision }
+        revision = snapshot?.revision ?? 0
+        dismissed = snapshot?.dismissed ?? []
+        storageReady = snapshot != nil
+        // Previous versions stored the newest drop first.
+        let paths = snapshot?.paths ?? defaults.stringArray(forKey: persistenceKey)
+            ?? defaults.stringArray(forKey: "nh.trayFilePaths.v1").map { Array($0.reversed()) } ?? []
+        items = paths.map { path in
+            let url = URL(filePath: path, directoryHint: .inferFromPath)
+            return TrayFileItem(url: url, isManagedCopy: isStoredCopy(url))
+        }
+        guard let contents = try? fm.contentsOfDirectory(at: dropStorageDirectory,
+            includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return }
+        storageReady = true
+        // Directory enumeration can resolve /var to /private/var. Keep one spelling for stored URLs.
+        let active = Set(items.filter { isStoredCopy($0.url) }.map(\.name))
+        let unlisted = contents.map(\.lastPathComponent).filter { !active.contains($0) }
+        guard let snapshot else {
+            // Establish the baseline before accepting drops. Old removals also leave files on disk.
+            dismissed = Set(unlisted)
+            persistItems()
+            return
+        }
+
+        dismissed = snapshot.dismissed.intersection(contents.map(\.lastPathComponent))
+        let recovered = unlisted.filter { !dismissed.contains($0) }.sorted()
+        for name in recovered {
+            let url = dropStorageDirectory.appendingPathComponent(name)
+            items.append(TrayFileItem(url: url, isManagedCopy: true))
+        }
+        if disk?.revision != revision || backup?.revision != revision ||
+            !recovered.isEmpty || dismissed != snapshot.dismissed {
+            persistItems()
+        }
     }
 }
 
