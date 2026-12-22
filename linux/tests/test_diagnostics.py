@@ -41,6 +41,29 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertFalse(store.settings.crashes)
             self.assertFalse(store.settings.updates)
 
+    def test_installation_survives_restart_and_resets_on_opt_out(self):
+        from notchhub.diagnostics import Diagnostics
+        with tempfile.TemporaryDirectory() as tmp, patch.object(SettingsStore, "_sync_autostart"):
+            client = Diagnostics.__new__(Diagnostics)
+            client.config = {"PostHogKey": "phc_test", "PostHogRegion": "eu"}
+
+            def launch():
+                client.store = SettingsStore(Path(tmp))
+                return json.loads(client._analytics_event("launch")[1])["properties"]
+
+            first = launch()
+            self.assertEqual(first["id_scope"], "installation")
+            self.assertFalse(first["is_owner"])
+            (Path(tmp) / "analytics-owner").touch()
+            self.assertEqual(launch()["distinct_id"], first["distinct_id"])
+            self.assertTrue(launch()["is_owner"])
+            client.store.settings.analytics = False
+            client.store.save()
+            self.assertIsNone(client._analytics_event("launch"))
+            client.store.settings.analytics = True
+            client.store.save()
+            self.assertNotEqual(launch()["distinct_id"], first["distinct_id"])
+
     def test_linux_channel_includes_prerelease_and_ignores_dev(self):
         releases = [{"tag_name": tag, "prerelease": True, "draft": draft,
                      "assets": [{"name": f"notchhub_{n}.0.0_all.deb"}]}
@@ -60,7 +83,6 @@ class DiagnosticsTests(unittest.TestCase):
             client.config = {"PostHogKey": "phc_test", "PostHogRegion": "eu"}
             client.folder = Path(tmp) / "reports"
             client.crumbs = ["tray_add"]
-            client.session_id = None
             client.capture(RuntimeError, None)
             send.assert_called_once()
             event = json.loads(send.call_args.args[0].data)

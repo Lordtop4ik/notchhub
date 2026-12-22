@@ -17,7 +17,7 @@ FEATURES = ("widget_music", "widget_calendar", "widget_notes", "widget_timer",
             "widget_tasks", "widget_clipboard", "widget_actions", "show_downloads_banner")
 EVENTS = (*FEATURES, "tray_add", "launch", "onboarding_completed", "updated")
 NOTICE = ("Crash reports stay on this device unless Sentry is configured. PostHog counts launches, "
-          "updates and feature use with a random ID per launch. With both options enabled it also "
+          "updates and feature use with a random installation ID, reset when analytics is off. With both options enabled it also "
           "counts crashes. No file paths or content are sent.")
 
 
@@ -65,7 +65,6 @@ class Diagnostics:
         config = Path(__file__).with_name("telemetry.json")
         self.config = json.loads(config.read_text()) if config.exists() else {}
         self.pending = set()
-        self.session_id = None
         self.crumbs = deque(maxlen=16)
         self.previous = store.settings.to_dict()
         self.folder = xdg_data_dir() / "reports"
@@ -82,7 +81,6 @@ class Diagnostics:
         s = self.store.settings
         old, self.previous = self.previous, s.to_dict()
         if not s.analytics:
-            self.session_id = None
             for reply in list(self.pending):
                 reply.abort()
         if not s.crashes:
@@ -126,11 +124,13 @@ class Diagnostics:
                 return None
         elif name not in EVENTS:
             return None
-        if not self.session_id:
-            self.session_id = uuid.uuid4().hex
+        installation_id = self.store.analytics_id()
+        if not installation_id:
+            return None
         region = self.config["PostHogRegion"]
         payload = {"api_key": self.config["PostHogKey"], "event": name,
-                   "properties": {"distinct_id": self.session_id, "$process_person_profile": False,
+                   "properties": {"distinct_id": installation_id, "id_scope": "installation",
+                                  "is_owner": self.store.analytics_owner, "$process_person_profile": False,
                                   "$geoip_disable": True, "$ip": "0.0.0.0", "version": __version__,
                                   "build": __version__, "platform": "Linux"}}
         return f"https://{region}.i.posthog.com/i/v0/e/", json.dumps(payload).encode()

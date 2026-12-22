@@ -11,7 +11,14 @@ enum AppEvent: String, CaseIterable {
 final class Diagnostics {
     static let shared = Diagnostics()
     private let defaults: UserDefaults
-    private var sessionID = UUID().uuidString
+    private var installationID: String {
+        if let saved = defaults.string(forKey: "nh.installID"), let id = UUID(uuidString: saved) {
+            return id.uuidString
+        }
+        let id = UUID().uuidString
+        defaults.set(id, forKey: "nh.installID")
+        return id
+    }
 
     init(defaults: UserDefaults = .standard, config: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
         self.defaults = defaults
@@ -32,7 +39,7 @@ final class Diagnostics {
         defaults.register(defaults: [
             "nh.crashes": true, "nh.analytics": true, "SUEnableAutomaticChecks": true
         ])
-        defaults.removeObject(forKey: "nh.installID")
+        if !enabled("nh.analytics") { defaults.removeObject(forKey: "nh.installID") }
         started = true
         if enabled("nh.crashes") {
             importPreviousCrash()
@@ -45,8 +52,8 @@ final class Diagnostics {
     }
 
     static func notice(_ lang: AppLanguage) -> String {
-        lang.t("Crash reports stay on this Mac unless Sentry is configured. PostHog counts launches, updates and feature use with a random ID per launch. With both options enabled it also counts crashes. No file paths or content are sent.",
-               "Отчёты остаются на Mac, пока не подключён Sentry. PostHog учитывает запуски, обновления и использование функций со случайным ID на один запуск. Если включены обе опции, учитываются и сбои. Пути и содержимое файлов не отправляются.")
+        lang.t("Crash reports stay on this Mac unless Sentry is configured. PostHog counts launches, updates and feature use with a random installation ID, reset when analytics is off. With both options enabled it also counts crashes. No file paths or content are sent.",
+               "Отчёты остаются на Mac, пока не подключён Sentry. PostHog учитывает запуски, обновления и использование функций со случайным ID установки, который сбрасывается при отключении аналитики. Если включены обе опции, учитываются и сбои. Пути и содержимое файлов не отправляются.")
     }
 
     private func beginSession() {
@@ -66,7 +73,7 @@ final class Diagnostics {
             for key in ["nh.crashStart", "nh.crashPID", "nh.crumbs"] { defaults.removeObject(forKey: key) }
             try? FileManager.default.removeItem(at: folder)
         } else {
-            sessionID = UUID().uuidString
+            defaults.removeObject(forKey: "nh.installID")
         }
     }
 
@@ -86,7 +93,8 @@ final class Diagnostics {
         guard event != .crash_detected || enabled("nh.crashes") else { return nil }
         guard enabled("nh.analytics"), let key = config["PostHogKey"] as? String,
               key.hasPrefix("phc_") else { return nil }
-        let properties: [String: Any] = ["distinct_id": sessionID, "$process_person_profile": false,
+        let properties: [String: Any] = ["distinct_id": installationID,
+            "id_scope": "installation", "is_owner": defaults.bool(forKey: "nh.analyticsOwner"), "$process_person_profile": false,
             "$geoip_disable": true, "$ip": "0.0.0.0", "platform": "macOS",
             "version": config["CFBundleShortVersionString"] as? String ?? "",
             "build": config["CFBundleVersion"] as? String ?? ""]

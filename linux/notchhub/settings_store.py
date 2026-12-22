@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,8 +94,24 @@ class SettingsStore:
         self._dir = config_dir or xdg_config_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         self._path = self._dir / "settings.json"
+        self._identity = self._dir / "analytics-id"
         self.on_saved = None
         self.settings = self._load()
+
+    @property
+    def analytics_owner(self) -> bool:
+        return (self._dir / "analytics-owner").is_file()
+
+    def analytics_id(self) -> str | None:
+        if not self.settings.analytics:
+            return None
+        try:
+            if not self._identity.exists():
+                with self._identity.open("x") as file:
+                    file.write(uuid.uuid4().hex)
+            return uuid.UUID(self._identity.read_text()).hex
+        except (OSError, ValueError):
+            return None
 
     def _load(self) -> NotchSettings:
         if not self._path.exists():
@@ -114,6 +131,8 @@ class SettingsStore:
             encoding="utf-8",
         )
         tmp.replace(self._path)
+        if not self.settings.analytics:
+            self._identity.unlink(missing_ok=True)
         self._sync_autostart()
         if self.on_saved:
             self.on_saved()
