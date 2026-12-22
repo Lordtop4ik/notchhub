@@ -48,7 +48,17 @@ If you are on the development feed, install **1.0.9** from the DMG once. Open **
 
 Hover over a transfer for speed and downloaded bytes. If the source publishes a reliable total through macOS, the ring shows progress and the details include a percentage and estimated time remaining. For concurrent transfers, each file must have a known total. A pause alone never triggers a completion checkmark.
 
-## Linux
+## Windows and Linux · Desktop preview
+
+[NotchHub Desktop](desktop/README.md) is a separate C++20 and Qt Quick build for Windows 10/11 x64 and Linux with GNOME or KDE Plasma. It uses the macOS layout for Nook, Tray and the compact island. [Download the Desktop beta](https://github.com/Lordtop4ik/notchhub/releases/tag/desktop-v2.0.0-preview2) for Windows x64, Ubuntu 24.04 or 26.04, or Debian 13.
+
+On Linux, close 1.0.13 before starting `notchhub-desktop`. It imports compatible settings, notes and tasks into a separate profile. You can copy the old Tray at first launch or later in **Settings → Data and version**. The original profile remains available for rollback. Check the old app's launch-at-login setting to avoid starting both panels.
+
+With **Settings → General → Share and Tray drop zones** enabled, drag a file onto the compact island. The left side opens the system share menu where available, or asks whether to copy the files to the clipboard. The right side adds them to Tray. New profiles enable both zones. Imports keep the previous setting. Regular files stay in place. Tray saves its own copies of temporary files and screenshot images. Removing an item leaves the original intact.
+
+The island follows the display refresh rate during transitions, targeting 60–240 FPS. Vinyl and the visualizer are capped at 30 FPS on both AC and battery power. A static scene needs no continuous repaint. See [build, platform limits and measurement instructions](desktop/README.md).
+
+## Linux 1.0.13 · PyQt6
 
 From the directory containing the downloaded package, run
 

@@ -1,0 +1,7 @@
+{
+  "uuid": "notchhub-desktop@notchhub.local",
+  "name": "NotchHub Desktop",
+  "description": "Place the NotchHub Desktop island below the GNOME panel on the primary display.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1
+}
