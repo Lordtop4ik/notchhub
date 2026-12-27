@@ -15,17 +15,10 @@ class SessionTests(unittest.TestCase):
     argv = ["notchhub", "--debug"]
 
     @patch("notchhub.session.subprocess.run")
-    def test_only_running_anchor_uses_native_wayland(self, run):
-        for state in ("ACTIVE", "ENABLED", "INACTIVE", "ERROR", "OUT OF DATE"):
-            with self.subTest(state=state):
-                run.reset_mock()
-                run.return_value.stdout = f"  Enabled: Yes\n  State: {state}\n".encode()
-                args = qt_arguments(self.argv, self.env)
-                self.assertEqual([call.args[0] for call in run.call_args_list],
-                                 [["gnome-extensions", action, ANCHOR] for action in ("enable", "info")])
-                self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
-                expected = "wayland;xcb" if state in ("ACTIVE", "ENABLED") else "xcb;wayland"
-                self.assertEqual(args, [*self.argv, "-platform", expected])
+    def test_prefers_xwayland_when_display_present_for_top_bar_overlay(self, run):
+        args = qt_arguments(self.argv, self.env)
+        self.assertEqual(args, [*self.argv, "-platform", "xcb;wayland"])
+        run.assert_not_called()
 
     @patch("notchhub.session.subprocess.run")
     def test_new_install_and_upgrade_from_legacy_launcher(self, run):

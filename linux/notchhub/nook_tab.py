@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime
 import time
 import shutil
@@ -9,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import QLocale, QProcess, QTime, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QLocale, QPoint, QProcess, QTime, QTimer, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
@@ -17,6 +18,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFrame,
     QGraphicsBlurEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -37,7 +39,90 @@ from .localization import tr
 from .mirror_tab import MirrorTabWidget
 from .managers import NOTE_COLORS, NotesManager, TasksManager, TimerManager
 from .settings_store import NotchSettings
-from .system_linux import MediaState, MprisController
+from .system_linux import MediaState, MprisController, SystemHUDMonitor
+
+
+class _VolumeSlider(QSlider):
+    """Vertical slider that jumps straight to the clicked position."""
+
+    def _jump_to(self, y: float) -> None:
+        h = max(1, self.height())
+        ratio = max(0.0, min(1.0, 1.0 - y / h))
+        val = int(round(self.minimum() + ratio * (self.maximum() - self.minimum())))
+        self.setValue(val)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._jump_to(event.position().y())
+            self.setSliderDown(True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown() and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._jump_to(event.position().y())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.isSliderDown():
+            self._jump_to(event.position().y())
+            self.setSliderDown(False)
+            self.sliderReleased.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class _VolumePopup(QFrame):
+    """Floating vertical volume slider shown while hovering the speaker button."""
+
+    def __init__(self, on_change, on_leave, parent=None) -> None:
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._on_leave = on_leave
+        self.setFixedSize(36, 118)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(self)
+        card.setStyleSheet(
+            "QFrame { background: #232329; border: 1px solid #3c3c46; border-radius: 10px; }"
+        )
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(9, 10, 9, 10)
+        self.slider = _VolumeSlider(Qt.Orientation.Vertical)
+        self.slider.setRange(0, 100)
+        self.slider.setValue(50)
+        self.slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.slider.setStyleSheet(
+            "QSlider::groove:vertical { width: 4px; background: #515155; border-radius: 2px; }"
+            "QSlider::add-page:vertical { background: #ffffff; border-radius: 2px; }"
+            "QSlider::sub-page:vertical { background: #515155; border-radius: 2px; }"
+            "QSlider::handle:vertical { height: 10px; width: 10px; margin: 0 -3px; background: #ffffff; border-radius: 5px; }"
+        )
+        self.slider.valueChanged.connect(on_change)
+        self.slider.sliderReleased.connect(lambda: on_change(self.slider.value()))
+        inner.addWidget(self.slider, 1, Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(card)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._on_leave()
+        super().leaveEvent(event)
+
+
+class _CalendarCard(QFrame):
+    """Calendar card that opens the default desktop calendar on double-click."""
+
+    double_clicked = pyqtSignal()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 def _make_card(width: int) -> QFrame:
@@ -116,6 +201,7 @@ class NookTabWidget(QWidget):
         self._language = "en"
         self._titles = []
         self._mpris = mpris
+        self._hud_monitor = SystemHUDMonitor()
         self._notes = notes
         self._tasks = tasks
         self._timer = timer
@@ -327,6 +413,18 @@ class NookTabWidget(QWidget):
             controls.addWidget(button)
             if symbol == "play":
                 self._play_btn = button
+
+        self._vol_mute_btn = _icon_btn("", "Volume (click to mute)", 30)
+        self._vol_mute_btn.setStyleSheet(
+            "QPushButton { background: transparent; border: none; border-radius: 15px; }"
+            "QPushButton:hover { background: rgba(255,255,255,26); }"
+            "QPushButton:pressed { background: rgba(255,255,255,45); }"
+        )
+        set_symbol(self._vol_mute_btn, "volume", 15)
+        self._vol_mute_btn.clicked.connect(self._toggle_mute)
+        self._vol_mute_btn.installEventFilter(self)
+        controls.addWidget(self._vol_mute_btn)
+
         controls.addStretch()
         meta.addLayout(controls)
         meta.addStretch()
@@ -362,7 +460,86 @@ class NookTabWidget(QWidget):
         footer.addStretch()
         footer.addWidget(self._remaining)
         lay.addLayout(footer)
+
+        self._syncing_volume = False
+        self._vol_last_set = 0.0
+        self._vol_hide_timer = QTimer(self)
+        self._vol_hide_timer.setSingleShot(True)
+        self._vol_hide_timer.setInterval(220)
+        self._vol_hide_timer.timeout.connect(self._maybe_hide_volume_popup)
+        self._vol_popup = _VolumePopup(self._on_volume_slider_changed, self._schedule_hide_volume_popup, self)
+        self._vol_slider = self._vol_popup.slider
+        self._vol_popup.installEventFilter(self)
+
+        self._sync_volume_slider()
         return card
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is getattr(self, "_vol_mute_btn", None):
+            if event.type() == QEvent.Type.Enter:
+                self._show_volume_popup()
+            elif event.type() == QEvent.Type.Leave:
+                self._schedule_hide_volume_popup()
+            elif event.type() == QEvent.Type.Wheel:
+                delta = 5 if event.angleDelta().y() > 0 else -5
+                self._vol_slider.setValue(max(0, min(100, self._vol_slider.value() + delta)))
+                return True
+        elif obj is getattr(self, "_vol_popup", None):
+            if event.type() == QEvent.Type.Enter:
+                self._vol_hide_timer.stop()
+            elif event.type() == QEvent.Type.Leave:
+                self._schedule_hide_volume_popup()
+        return super().eventFilter(obj, event)
+
+    def _show_volume_popup(self) -> None:
+        self._vol_hide_timer.stop()
+        self._sync_volume_slider()
+        pos = self._vol_mute_btn.mapToGlobal(QPoint(self._vol_mute_btn.width() // 2 - self._vol_popup.width() // 2, 0))
+        self._vol_popup.move(pos.x(), pos.y() - self._vol_popup.height() - 4)
+        self._vol_popup.show()
+        self._vol_popup.raise_()
+
+    def _schedule_hide_volume_popup(self) -> None:
+        if not self._vol_slider.isSliderDown():
+            self._vol_hide_timer.start()
+
+    def _maybe_hide_volume_popup(self) -> None:
+        if self._vol_slider.isSliderDown():
+            return
+        if not self._vol_mute_btn.underMouse() and not self._vol_popup.underMouse():
+            self._vol_popup.hide()
+
+    def _on_volume_slider_changed(self, value: int) -> None:
+        if self._syncing_volume:
+            return
+        self._vol_slider.setToolTip(f"{value}%")
+        now = time.monotonic()
+        if now - self._vol_last_set < 0.04 and self._vol_slider.isSliderDown():
+            return
+        self._vol_last_set = now
+        if shutil.which("wpctl"):
+            QProcess.startDetached("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{value / 100.0:.2f}"])
+        elif shutil.which("pactl"):
+            QProcess.startDetached("pactl", ["set-sink-volume", "@DEFAULT_SINK@", f"{value}%"])
+
+    def _toggle_mute(self) -> None:
+        if shutil.which("wpctl"):
+            QProcess.startDetached("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        elif shutil.which("pactl"):
+            QProcess.startDetached("pactl", ["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+        self._sync_volume_slider()
+
+    def _sync_volume_slider(self) -> None:
+        if self._vol_slider.isSliderDown():
+            return
+        vol, muted = self._hud_monitor.read_volume()
+        if vol is None:
+            return
+        self._syncing_volume = True
+        self._vol_slider.setValue(max(0, min(100, vol)))
+        self._vol_slider.setToolTip("Muted" if muted else f"{vol}%")
+        set_symbol(self._vol_mute_btn, "muted" if muted else "volume", 15)
+        self._syncing_volume = False
 
     def _slider_action(self, action: int) -> None:
         # Keyboard and wheel actions do not emit sliderReleased.
@@ -495,45 +672,179 @@ class NookTabWidget(QWidget):
     # 2. Calendar & Clock Card
     # ------------------------------------------------------------------
     def _build_calendar_card(self) -> QFrame:
-        card = _make_card(172)
+        card = _CalendarCard()
+        card.setObjectName("nookCard")
+        card.setFixedWidth(198)
+        card.setStyleSheet(
+            "QFrame#nookCard { background: #1c1c20; border: 1px solid #2b2b33; border-radius: 14px; }"
+        )
+        card.double_clicked.connect(self._open_system_calendar)
+        card.setToolTip("Double-click to open Calendar")
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(4)
 
-        self._clock_label = QLabel()
-        self._clock_label.setStyleSheet("color: #ffffff; font-size: 26px; font-weight: 700; border: none;")
-        self._date_label = QLabel()
-        self._date_label.setStyleSheet("color: #ff6b6b; font-size: 11px; font-weight: 600; border: none;")
-        lay.addWidget(self._clock_label)
-        lay.addWidget(self._date_label)
-
-        self._week_row = QHBoxLayout()
-        self._week_row.setSpacing(3)
-        self._week_labels = []
-        self._selected_date = None
-        self._calendar_day = None
-        for index in range(7):
-            lbl = QPushButton()
-            lbl.clicked.connect(lambda _, i=index: self._select_day(i))
-            lbl.setFixedSize(20, 32)
-            self._week_labels.append(lbl)
-            self._week_row.addWidget(lbl)
-        lay.addLayout(self._week_row)
-        self._agenda = QLabel()
-        self._agenda.setTextFormat(Qt.TextFormat.PlainText)
-        self._agenda.setStyleSheet("color:#b7b7bf; font-size:11px;")
-        self._agenda.setWordWrap(True)
-        lay.addWidget(self._agenda, 1)
+        self._cal_mode = "week"  # "week" | "month"
+        self._selected_date: datetime.date | None = None
+        self._calendar_day: datetime.date | None = None
+        self._view_month: tuple[int, int] | None = None  # (year, month)
         self._calendar_process = None
         self._query_date = None
+
+        # Top row: clock + mode toggle + prev/next navigation
+        top = QHBoxLayout()
+        top.setSpacing(3)
+        self._clock_label = QLabel()
+        self._clock_label.setStyleSheet("color: #ffffff; font-size: 18px; font-weight: 700; border: none;")
+        self._cal_mode_btn = QPushButton("М")
+        self._cal_mode_btn.setFixedSize(22, 20)
+        self._cal_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cal_mode_btn.setToolTip("Week / Month")
+        self._cal_mode_btn.setStyleSheet(
+            "QPushButton { background: #29292e; color: #d3d3da; border: none; border-radius: 5px; font-size: 10px; font-weight: 600; }"
+            "QPushButton:hover { background: #3a3a44; color: #ffffff; }"
+        )
+        self._cal_mode_btn.clicked.connect(self._toggle_cal_mode)
+
+        nav_style = (
+            "QPushButton { background: transparent; color: #b6b6bf; border: none; border-radius: 5px; font-size: 14px; font-weight: 600; }"
+            "QPushButton:hover { background: #29292e; color: #ffffff; }"
+        )
+        self._cal_prev_btn = QPushButton("‹")
+        self._cal_prev_btn.setFixedSize(18, 20)
+        self._cal_prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cal_prev_btn.setStyleSheet(nav_style)
+        self._cal_prev_btn.clicked.connect(lambda: self._shift_calendar(-1))
+
+        self._cal_next_btn = QPushButton("›")
+        self._cal_next_btn.setFixedSize(18, 20)
+        self._cal_next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cal_next_btn.setStyleSheet(nav_style)
+        self._cal_next_btn.clicked.connect(lambda: self._shift_calendar(1))
+
+        top.addWidget(self._clock_label)
+        top.addStretch(1)
+        top.addWidget(self._cal_mode_btn)
+        top.addWidget(self._cal_prev_btn)
+        top.addWidget(self._cal_next_btn)
+        lay.addLayout(top)
+
+        # Clickable date / month label (click jumps back to Today)
+        self._date_btn = QPushButton()
+        self._date_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._date_btn.setToolTip("Today")
+        self._date_btn.setStyleSheet(
+            "QPushButton { color: #ff6b6b; font-size: 11px; font-weight: 600; border: none; background: transparent; text-align: left; padding: 0; }"
+            "QPushButton:hover { color: #ff9292; }"
+        )
+        self._date_btn.clicked.connect(self._go_today)
+        self._date_label = self._date_btn
+        lay.addWidget(self._date_btn)
+
+        # Week view container
+        self._week_box = QWidget()
+        self._week_row = QHBoxLayout(self._week_box)
+        self._week_row.setContentsMargins(0, 2, 0, 0)
+        self._week_row.setSpacing(2)
+        self._week_labels: list[QPushButton] = []
+        self._week_dates: list[datetime.date] = []
+        for index in range(7):
+            lbl = QPushButton()
+            lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+            lbl.clicked.connect(lambda _, i=index: self._select_week_day(i))
+            lbl.setFixedSize(23, 34)
+            self._week_labels.append(lbl)
+            self._week_row.addWidget(lbl)
+        lay.addWidget(self._week_box)
+
+        # Month view container
+        self._month_box = QWidget()
+        month_grid = QGridLayout(self._month_box)
+        month_grid.setContentsMargins(0, 0, 0, 0)
+        month_grid.setHorizontalSpacing(1)
+        month_grid.setVerticalSpacing(1)
+        self._month_hdr_labels: list[QLabel] = []
+        for col in range(7):
+            hl = QLabel()
+            hl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hl.setStyleSheet("color: #6e6e78; font-size: 8px; font-weight: 600; border: none;")
+            hl.setFixedHeight(11)
+            self._month_hdr_labels.append(hl)
+            month_grid.addWidget(hl, 0, col)
+        self._month_buttons: list[QPushButton] = []
+        self._month_dates: list[datetime.date] = []
+        for idx in range(42):
+            btn = QPushButton()
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(23, 16)
+            btn.clicked.connect(lambda _, i=idx: self._select_month_day(i))
+            self._month_buttons.append(btn)
+            month_grid.addWidget(btn, 1 + idx // 7, idx % 7)
+        self._month_box.hide()
+        lay.addWidget(self._month_box)
+
+        # Optional khal events area (hidden when khal is not installed)
+        self._agenda = QLabel()
+        self._agenda.setTextFormat(Qt.TextFormat.PlainText)
+        self._agenda.setStyleSheet("color:#b7b7bf; font-size:10px; border: none;")
+        self._agenda.setWordWrap(True)
+        self._agenda.hide()
+        lay.addWidget(self._agenda, 1)
         return card
 
-    def _select_day(self, index):
-        today = datetime.date.today()
-        self._selected_date = today + datetime.timedelta(days=index - today.weekday())
+    def _toggle_cal_mode(self) -> None:
+        self._cal_mode = "month" if self._cal_mode == "week" else "week"
         self.update_clock()
 
-    def _load_events(self):
+    def _go_today(self) -> None:
+        today = datetime.date.today()
+        self._selected_date = today
+        self._view_month = (today.year, today.month)
+        self.update_clock()
+
+    def _open_system_calendar(self) -> None:
+        if shutil.which("gnome-calendar"):
+            args = ["--date", self._selected_date.isoformat()] if self._selected_date else []
+            QProcess.startDetached("gnome-calendar", args)
+        elif shutil.which("gtk-launch"):
+            QProcess.startDetached("gtk-launch", ["org.gnome.Calendar.desktop"])
+
+    def _shift_calendar(self, delta: int) -> None:
+        if self._selected_date is None:
+            self._selected_date = datetime.date.today()
+        if self._cal_mode == "week":
+            self._selected_date = self._selected_date + datetime.timedelta(days=7 * delta)
+            self._view_month = (self._selected_date.year, self._selected_date.month)
+        else:
+            year, month = self._view_month or (self._selected_date.year, self._selected_date.month)
+            month += delta
+            if month < 1:
+                year -= 1
+                month = 12
+            elif month > 12:
+                year += 1
+                month = 1
+            self._view_month = (year, month)
+            max_day = calendar.monthrange(year, month)[1]
+            self._selected_date = datetime.date(year, month, min(self._selected_date.day, max_day))
+        self.update_clock()
+
+    def _select_day(self, index: int) -> None:
+        self._select_week_day(index)
+
+    def _select_week_day(self, index: int) -> None:
+        if 0 <= index < len(self._week_dates):
+            self._selected_date = self._week_dates[index]
+            self._view_month = (self._selected_date.year, self._selected_date.month)
+        self.update_clock()
+
+    def _select_month_day(self, index: int) -> None:
+        if 0 <= index < len(self._month_dates):
+            self._selected_date = self._month_dates[index]
+            self._view_month = (self._selected_date.year, self._selected_date.month)
+        self.update_clock()
+
+    def _load_events(self) -> None:
         if self._calendar_process:
             self._calendar_process.kill()
         process = QProcess(self)
@@ -542,9 +853,14 @@ class NookTabWidget(QWidget):
         def loaded(code, status):
             if self._calendar_process is process and not self._calendar_card.isHidden():
                 text = bytes(process.readAllStandardOutput()).decode(errors="replace").strip()
-                empty = tr("Calendar unavailable" if code else "No events", self._language)
-                self._agenda.setText(empty if code else text or empty)
-                self._agenda.setToolTip(self._agenda.text())
+                if code or not text:
+                    self._agenda.clear()
+                    self._agenda.setToolTip("")
+                    self._agenda.hide()
+                else:
+                    self._agenda.setText(text)
+                    self._agenda.setToolTip(text)
+                    self._agenda.setVisible(self._cal_mode == "week")
                 self._calendar_process = None
             process.deleteLater()
 
@@ -555,12 +871,32 @@ class NookTabWidget(QWidget):
         process.start("khal", ["list", "--day-format", "", "--format", "{start-time} {title}", day, "1d"])
 
     def update_clock(self) -> None:
+        self._sync_volume_slider()
         now = datetime.datetime.now()
+        today = now.date()
         self._clock_label.setText(now.strftime("%H:%M"))
-        if self._calendar_day != now.date():
-            self._calendar_day = self._selected_date = now.date()
+        if self._calendar_day != today:
+            self._calendar_day = today
+            if self._selected_date is None:
+                self._selected_date = today
+        if self._selected_date is None:
+            self._selected_date = today
+        if self._view_month is None:
+            self._view_month = (self._selected_date.year, self._selected_date.month)
+
+        is_month = self._cal_mode == "month"
         locale = QLocale(self._language)
-        self._date_label.setText(locale.toString(self._selected_date, "dddd, d MMM"))
+        if is_month:
+            vy, vm = self._view_month
+            self._date_btn.setText(locale.toString(datetime.date(vy, vm, 1), "MMMM yyyy").capitalize())
+            self._cal_mode_btn.setText("Н" if self._language == "ru" else "W")
+        else:
+            self._date_btn.setText(locale.toString(self._selected_date, "dddd, d MMM"))
+            self._cal_mode_btn.setText("М" if self._language == "ru" else "M")
+
+        self._week_box.setVisible(not is_month)
+        self._month_box.setVisible(is_month)
+
         if not self._calendar_card.isHidden() and self._selected_date != self._query_date:
             self._query_date = self._selected_date
             self._agenda.clear()
@@ -568,21 +904,63 @@ class NookTabWidget(QWidget):
             if shutil.which("khal"):
                 self._load_events()
             else:
-                self._agenda.setText(tr("Configure khal for events", self._language))
-        monday = now.date() - datetime.timedelta(days=now.weekday())
+                self._agenda.hide()
+        elif is_month:
+            self._agenda.hide()
+
         days = "ПВСЧПСВ" if self._language == "ru" else "MTWTFSS"
+
+        # Week row
+        monday = self._selected_date - datetime.timedelta(days=self._selected_date.weekday())
+        self._week_dates = [monday + datetime.timedelta(days=i) for i in range(7)]
         for i, lbl in enumerate(self._week_labels):
-            d = monday + datetime.timedelta(days=i)
-            is_today = d == self._selected_date
+            d = self._week_dates[i]
+            is_selected = d == self._selected_date
+            is_today = d == today
             lbl.setText(f"{days[i]}\n{d.day}")
-            if is_today:
+            if is_selected:
                 lbl.setStyleSheet(
                     "background: #ffffff; color: #000000; border-radius: 6px; font-size: 9px; font-weight: 700; border: none;"
+                )
+            elif is_today:
+                lbl.setStyleSheet(
+                    "background: transparent; color: #ff6b6b; border-radius: 6px; font-size: 9px; font-weight: 700; border: 1px solid #ff6b6b;"
                 )
             else:
                 lbl.setStyleSheet(
                     "background: transparent; color: #8e8e93; font-size: 9px; border: none;"
                 )
+
+        # Month grid
+        if is_month:
+            vy, vm = self._view_month
+            for col in range(7):
+                self._month_hdr_labels[col].setText(days[col])
+            first = datetime.date(vy, vm, 1)
+            grid_start = first - datetime.timedelta(days=first.weekday())
+            self._month_dates = [grid_start + datetime.timedelta(days=i) for i in range(42)]
+            for i, btn in enumerate(self._month_buttons):
+                d = self._month_dates[i]
+                in_month = d.month == vm
+                is_selected = d == self._selected_date
+                is_today = d == today
+                btn.setText(str(d.day))
+                if is_selected:
+                    btn.setStyleSheet(
+                        "background: #ffffff; color: #000000; border-radius: 4px; font-size: 9px; font-weight: 700; border: none; padding: 0;"
+                    )
+                elif is_today:
+                    btn.setStyleSheet(
+                        "background: transparent; color: #ff6b6b; border-radius: 4px; font-size: 9px; font-weight: 700; border: 1px solid #ff6b6b; padding: 0;"
+                    )
+                elif in_month:
+                    btn.setStyleSheet(
+                        "background: transparent; color: #d3d3da; border-radius: 4px; font-size: 9px; border: none; padding: 0;"
+                    )
+                else:
+                    btn.setStyleSheet(
+                        "background: transparent; color: #52525b; border-radius: 4px; font-size: 9px; border: none; padding: 0;"
+                    )
 
     # ------------------------------------------------------------------
     # 3. Timer Card

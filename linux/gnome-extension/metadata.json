@@ -1,7 +1,7 @@
 {
   "uuid": "notchhub-anchor@notchhub.local",
   "name": "NotchHub Top-Center Anchor",
-  "description": "Anchors the NotchHub Wayland window to the top-center of the primary monitor and keeps it above other windows.",
+  "description": "Anchors the NotchHub Wayland window over the top-center of the primary monitor, hiding the default clock while NotchHub is running.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
-  "version": 2
+  "version": 3
 }

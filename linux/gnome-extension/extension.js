@@ -7,6 +7,8 @@ export default class NotchHubAnchorExtension extends Extension {
         this._tracked = new Map();
         this._timeouts = new Set();
         this._pending = new Map();
+        this._dateMenuHidden = false;
+        this._dateMenuPrevVisible = true;
 
         this._colorPath = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'notchhub-panel-color']);
         this._styleId = Main.panel.connect('style-changed', () => this._syncColor());
@@ -73,6 +75,24 @@ export default class NotchHubAnchorExtension extends Extension {
             }
         }
         this._tracked.clear();
+        this._setDateMenuHidden(false);
+    }
+
+    _setDateMenuHidden(hidden) {
+        const dateMenu = Main.panel && Main.panel.statusArea
+            ? Main.panel.statusArea.dateMenu
+            : null;
+        const container = dateMenu ? dateMenu.container : null;
+        if (!container) return;
+
+        if (hidden && !this._dateMenuHidden) {
+            this._dateMenuPrevVisible = container.visible;
+            container.visible = false;
+            this._dateMenuHidden = true;
+        } else if (!hidden && this._dateMenuHidden) {
+            container.visible = this._dateMenuPrevVisible;
+            this._dateMenuHidden = false;
+        }
     }
 
     _isNotchHub(win) {
@@ -119,9 +139,13 @@ export default class NotchHubAnchorExtension extends Extension {
                     try { win.disconnect(sid); } catch (_e) {}
                 }
                 this._tracked.delete(win);
+                if (this._tracked.size === 0) {
+                    this._setDateMenuHidden(false);
+                }
             })
         );
         this._tracked.set(win, sigIds);
+        this._setDateMenuHidden(true);
         this._scheduleAnchor(win);
     }
 
@@ -155,12 +179,12 @@ export default class NotchHubAnchorExtension extends Extension {
             if (!win.is_on_all_workspaces()) {
                 win.stick();
             }
+            this._setDateMenuHidden(true);
             const rect = win.get_frame_rect();
             if (rect.width <= 0 || rect.height <= 0) return;
 
-            const panelH = Main.panel && Main.panel.visible ? Math.round(Main.panel.height) : 0;
             const targetX = mon.x + Math.round((mon.width - rect.width) / 2);
-            const targetY = mon.y + panelH;
+            const targetY = mon.y;
 
             if (Math.abs(rect.x - targetX) > 2 || Math.abs(rect.y - targetY) > 2) {
                 win.move_frame(false, targetX, targetY);

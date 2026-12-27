@@ -67,6 +67,9 @@ class NotchSettings:
     ambient_glow: bool = False
     show_battery_hud: bool = True
     show_idle_clock: bool = True
+    show_idle_date: bool = True
+    clock_font_size: int = 16
+    enable_notifications: bool = True
     show_track_progress: bool = True
     show_downloads_banner: bool = False
     launch_at_login: bool = False

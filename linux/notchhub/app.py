@@ -89,9 +89,12 @@ def main() -> int:
     tray_act.triggered.connect(lambda: (window.set_expanded(True), window.select_tab(1)))
     mirror_act = QAction("Open Mirror", menu)
     mirror_act.triggered.connect(lambda: (window.set_expanded(True), window.select_tab(2)))
+    alerts_act = QAction("Open Alerts", menu)
+    alerts_act.triggered.connect(lambda: (window.set_expanded(True), window.select_tab(3)))
     menu.addAction(nook_act)
     menu.addAction(tray_act)
     menu.addAction(mirror_act)
+    menu.addAction(alerts_act)
 
     menu.addSeparator()
     lock_act = QAction("Lock Open", menu)
