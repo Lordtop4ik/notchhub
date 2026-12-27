@@ -39,10 +39,11 @@ def qt_arguments(argv, env):
     wayland = env.get("WAYLAND_DISPLAY") or env.get("XDG_SESSION_TYPE") == "wayland"
     desktop = (env.get("XDG_CURRENT_DESKTOP") or env.get("XDG_SESSION_DESKTOP") or "").lower().split(":")
     if wayland and ("gnome" in desktop or "ubuntu" in desktop):
+        if automatic and env.get("DISPLAY"):
+            # XWayland with BypassWindowManagerHint lets the notch overlay the GNOME
+            # top bar at y=0 without being clamped to the work area below the panel.
+            return [*argv, "-platform", "xcb;wayland"]
         if not _anchor_active(env):
-            if automatic and env.get("DISPLAY"):
-                # XWayland honors Qt window coordinates even before a re-login.
-                return [*argv, "-platform", "xcb;wayland"]
             print("[NotchHub] GNOME anchor unavailable. Sign out and back in to "
                   "activate top-center positioning.", file=sys.stderr)
     if not automatic:

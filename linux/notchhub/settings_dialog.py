@@ -232,6 +232,11 @@ class SettingsDialog(QDialog):
         self._viz_combo.addItems(["bars", "wave", "spectrograph", "circle"])
         self._glow = _Switch("Ambient artwork glow")
         self._idle_clock = _Switch("Show clock when the notch is idle")
+        self._idle_date = _Switch("Show date with idle clock")
+        self._clock_font_size = QSpinBox()
+        self._clock_font_size.setRange(10, 22)
+        self._clock_font_size.setSuffix(" px")
+        self._notifications_cb = _Switch("Capture desktop notifications")
         self._track_progress = _Switch("Show playback slider and track times")
         self._viz_colored = _Switch("Colored visualizer effects")
 
@@ -250,6 +255,9 @@ class SettingsDialog(QDialog):
         live_form.addRow(self._viz_colored)
         live_form.addRow(self._glow)
         live_form.addRow(self._idle_clock)
+        live_form.addRow(self._idle_date)
+        live_form.addRow("Clock font size:", self._clock_font_size)
+        live_form.addRow(self._notifications_cb)
         live_form.addRow(self._track_progress)
         live_form.addRow("Notch Opacity:", op_row)
         tabs.addTab(live, "Appearance")
@@ -383,6 +391,9 @@ class SettingsDialog(QDialog):
         self._viz_combo.setCurrentIndex(max(0, idx))
         self._glow.setChecked(s.ambient_glow)
         self._idle_clock.setChecked(s.show_idle_clock)
+        self._idle_date.setChecked(s.show_idle_date)
+        self._clock_font_size.setValue(s.clock_font_size)
+        self._notifications_cb.setChecked(s.enable_notifications)
         self._track_progress.setChecked(s.show_track_progress)
         self._viz_colored.setChecked(s.colored_visualizer)
         self._opacity_slider.setValue(int(round(s.glass_opacity * 100)))
@@ -408,6 +419,8 @@ class SettingsDialog(QDialog):
             self._viz_colored,
             self._glow,
             self._idle_clock,
+            self._idle_date,
+            self._notifications_cb,
             self._track_progress,
             self._w_music,
             self._w_calendar,
@@ -424,6 +437,7 @@ class SettingsDialog(QDialog):
         self._top_offset.valueChanged.connect(self._save_from_ui)
         self._player_style.currentIndexChanged.connect(self._save_from_ui)
         self._radius.valueChanged.connect(self._save_from_ui)
+        self._clock_font_size.valueChanged.connect(self._save_from_ui)
         self._accent.currentIndexChanged.connect(self._save_from_ui)
         self._viz_combo.currentIndexChanged.connect(self._save_from_ui)
         self._opacity_slider.valueChanged.connect(self._save_from_ui)
@@ -453,6 +467,9 @@ class SettingsDialog(QDialog):
         s.visualizer_style = self._viz_combo.currentData()
         s.ambient_glow = self._glow.isChecked()
         s.show_idle_clock = self._idle_clock.isChecked()
+        s.show_idle_date = self._idle_date.isChecked()
+        s.clock_font_size = self._clock_font_size.value()
+        s.enable_notifications = self._notifications_cb.isChecked()
         s.show_track_progress = self._track_progress.isChecked()
         s.colored_visualizer = self._viz_colored.isChecked()
         s.glass_opacity = self._opacity_slider.value() / 100.0

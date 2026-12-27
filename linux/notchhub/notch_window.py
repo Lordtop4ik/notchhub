@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
+import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -18,7 +20,7 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
 )
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsBlurEffect,
@@ -37,6 +39,8 @@ from .appearance import music_accent, rounded_cover, set_symbol, symbol_pixmap
 from .managers import FileTrayManager, NotesManager, TasksManager, TimerManager
 from .mirror_tab import MirrorTabWidget
 from .nook_tab import NookTabWidget
+from .notifications import NotificationItem, NotificationMonitor
+from .notifications_tab import NotificationsTabWidget
 from .settings_dialog import SettingsDialog
 from .settings_store import SettingsStore
 from .system_linux import (
@@ -50,12 +54,60 @@ from .tray_tab import TrayTabWidget
 from .visualizer import AudioVisualizerWidget
 
 
+_RU_MONTHS = ("янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+_EN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _system_clock_style(size_px: int | None = None) -> str:
+    """Read GNOME interface font so the collapsed island matches the top bar."""
+    fallback_size = size_px if size_px is not None else 16
+    fallback = f"color: #f4f4f6; font-size: {fallback_size}px; font-weight: 600;"
+    try:
+        out = subprocess.check_output(
+            ["gsettings", "get", "org.gnome.desktop.interface", "font-name"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        ).strip().strip("'")
+    except (OSError, subprocess.SubprocessError):
+        return fallback
+    m = re.match(r"^(.*?)\s+(\d+(?:\.\d+)?)$", out)
+    if not m:
+        return fallback
+    raw_family, size_str = m.group(1).strip(), m.group(2)
+    weight = 600
+    weight_map = (
+        ("Ultra-Bold", 800),
+        ("Extra-Bold", 800),
+        ("Semi-Bold", 600),
+        ("Demi-Bold", 600),
+        ("Ultra-Light", 200),
+        ("Extra-Light", 200),
+        ("Medium", 500),
+        ("Bold", 700),
+        ("Black", 900),
+        ("Heavy", 900),
+        ("Light", 300),
+        ("Thin", 100),
+        ("Regular", 400),
+    )
+    family = raw_family
+    for token, css_w in weight_map:
+        if re.search(rf"\b{re.escape(token)}\b", family, re.IGNORECASE):
+            weight = css_w
+            family = re.sub(rf"\b{re.escape(token)}\b", "", family, flags=re.IGNORECASE).strip()
+            break
+    family = re.sub(r"\s+", " ", family).strip() or "sans-serif"
+    final_size = size_px if size_px is not None else max(12, min(18, int(round(float(size_str) * 1.35))))
+    return f'color: #f4f4f6; font-family: "{family}"; font-size: {final_size}px; font-weight: {weight};'
+
+
 class NotchWindow(QWidget):
     """Frameless top-center interactive notch panel."""
 
     settings_applied = pyqtSignal()
-    CLOSED_W = 266
-    CLOSED_H = 40
+    CLOSED_W = 286
+    CLOSED_H = 28
     EXPANDED_W = 760
     EXPANDED_H = 246
 
@@ -73,24 +125,29 @@ class NotchWindow(QWidget):
         self._editing_text = False
         self._dual_drop = False
         self._dragging_out = False
-        self._active_tab = 0  # 0=Nook, 1=Tray, 2=Mirror
+        self._active_tab = 0  # 0=Nook, 1=Tray, 2=Mirror, 3=Alerts
         self._drag_offset: QPoint | None = None
         self._manual_x: int | None = None
         self._media_state = MediaState()
         self._cover = QPixmap()
         self._cover_icon = QIcon()
+        self._notif_peek_text = ""
         self._pause_grace = QTimer(self)
         self._track_peek = QTimer(self)
-        for timer in (self._pause_grace, self._track_peek):
+        self._notif_peek = QTimer(self)
+        for timer in (self._pause_grace, self._track_peek, self._notif_peek):
             timer.setSingleShot(True)
-            timer.timeout.connect(self._update_closed_summary)
+            timer.timeout.connect(self._clear_notif_peek if timer is self._notif_peek else self._update_closed_summary)
 
-        # Window flags: frameless, always-on-top (avoid Tool flag so XWayland/Wayland DnD works)
+        # Window flags: frameless, always-on-top.
+        # On X11/XWayland, BypassWindowManagerHint lets the notch sit directly at y=0
+        # inside the GNOME top bar instead of being clamped below the panel work area.
         self.setWindowTitle("NotchHub")
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+        app = QApplication.instance()
+        if app is not None and app.platformName() == "xcb":
+            flags |= Qt.WindowType.BypassWindowManagerHint
+        self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAcceptDrops(True)
 
@@ -108,12 +165,15 @@ class NotchWindow(QWidget):
         self._dl_dirty = False
         self._download_label = ""
         self._hud_monitor = SystemHUDMonitor()
+        self._notif_monitor = NotificationMonitor(parent=self)
+        self._notif_monitor.notification_received.connect(self._on_notification_received)
+        self._notif_monitor.notifications_changed.connect(self._refresh_alerts_badge)
         self._settings_dialog: SettingsDialog | None = None
 
         # Root layout
         self._root = QVBoxLayout(self)
         self._root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        self._root.setContentsMargins(22, 6, 22, 6)
+        self._root.setContentsMargins(22, 0, 22, 0)
         self._root.setSpacing(6)
 
         # 1) Closed pill bar
@@ -132,9 +192,9 @@ class NotchWindow(QWidget):
         hdr.setSpacing(6)
 
         self._tab_buttons: list[QPushButton] = []
-        for idx, name in enumerate(("Nook", "Tray", "Mirror")):
+        for idx, name in enumerate(("Nook", "Tray", "Mirror", "Alerts")):
             b = QPushButton(name)
-            b.setFixedSize(60 if self._compact_header else 72, 30)
+            b.setFixedSize(62 if self._compact_header else 80, 30)
             b.setCheckable(True)
             b.setStyleSheet(
                 "QPushButton { background: transparent; color: #b6b6bf; border: none;"
@@ -193,10 +253,12 @@ class NotchWindow(QWidget):
         self._tray_tab.drag_out_changed.connect(self._on_drag_out_changed)
 
         self._mirror_tab = MirrorTabWidget()
+        self._alerts_tab = NotificationsTabWidget(self._notif_monitor)
 
         self._stack.addWidget(self._nook_tab)
         self._stack.addWidget(self._tray_tab)
         self._stack.addWidget(self._mirror_tab)
+        self._stack.addWidget(self._alerts_tab)
         exp_lay.addWidget(self._stack, 1)
 
         self._root.addWidget(self._expanded_box, 1)
@@ -285,7 +347,7 @@ class NotchWindow(QWidget):
         self._closed_title = QLabel("NotchHub")
         self._closed_title.setTextFormat(Qt.TextFormat.PlainText)
         self._closed_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._closed_title.setStyleSheet("color: #f4f4f6; font-size: 13px; font-weight: 600;")
+        self._closed_title.setStyleSheet(_system_clock_style(self._store.settings.clock_font_size))
 
         # Right wing (visualizer)
         self._viz = AudioVisualizerWidget()
@@ -329,8 +391,8 @@ class NotchWindow(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = float(self.width())
         h = float(self.height())
-        ear = 10.0
-        radius = 28.0 if self._expanded else 16.0
+        ear = 10.0 if self._expanded else 8.0
+        radius = 28.0 if self._expanded else min(12.0, max(4.0, h - ear))
 
         path = QPainterPath()
         # Top-left concave ear
@@ -353,6 +415,21 @@ class NotchWindow(QWidget):
         color.setAlpha(alpha)
         p.setBrush(color)
         p.drawPath(path)
+
+        # Subtle light-gray outline along sides and bottom, strictly inset inside window bounds
+        inset = 0.5
+        border = QPainterPath()
+        border.moveTo(0.0, inset)
+        border.quadTo(ear + inset, inset, ear + inset, ear)
+        border.lineTo(ear + inset, h - inset - radius)
+        border.quadTo(ear + inset, h - inset, ear + inset + radius, h - inset)
+        border.lineTo(w - ear - inset - radius, h - inset)
+        border.quadTo(w - ear - inset, h - inset, w - ear - inset, h - inset - radius)
+        border.lineTo(w - ear - inset, ear)
+        border.quadTo(w - ear - inset, inset, w, inset)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(190, 190, 198, 115), 1.0))
+        p.drawPath(border)
 
     # ------------------------------------------------------------------
     # Geometry & Expand / Collapse
@@ -396,7 +473,7 @@ class NotchWindow(QWidget):
         else:
             center_x = geo.x() + geo.width() // 2
         x = max(avail.x() + 8, min(center_x - w // 2, avail.x() + avail.width() - w - 8))
-        y = max(avail.y(), geo.y() + self._store.settings.top_offset_px)
+        y = geo.y() + self._store.settings.top_offset_px
         return QRect(x, y, w, h)
 
     def _snap_geometry(self, expanded: bool, animate: bool = True) -> None:
@@ -418,6 +495,9 @@ class NotchWindow(QWidget):
         self._hud.hide()
         self._closed_bar.setVisible(not expanded)
         self._expanded_box.setVisible(expanded)
+        padding = 6 + self._store.settings.content_padding
+        v_pad = 6 if expanded else 0
+        self._root.setContentsMargins(padding, v_pad, padding, v_pad)
 
         if expanded:
             if (
@@ -426,6 +506,9 @@ class NotchWindow(QWidget):
                 and not (self._store.settings.live_music and self._media_state.playing)
             ):
                 self.select_tab(1)
+        else:
+            self._nook_tab._vol_popup.hide()
+            self._nook_tab._go_today()
 
         self._snap_geometry(expanded=expanded, animate=True)
         self.update()
@@ -440,6 +523,9 @@ class NotchWindow(QWidget):
         self._stack.setCurrentIndex(index)
         for i, btn in enumerate(self._tab_buttons):
             btn.setChecked(i == index)
+        if index == 3:
+            self._notif_monitor.mark_all_read()
+        self._refresh_alerts_badge()
         if self._expanded:
             self._snap_geometry(True)
 
@@ -485,15 +571,26 @@ class NotchWindow(QWidget):
             self._download_label = ""
             self._dl_pill.hide()
         self._tab_buttons[2].setText(tr("Mirror", s.language))
+        self._tab_buttons[3].setVisible(s.enable_notifications)
         self._tray_tab.set_language(s.language)
+        self._alerts_tab.set_language(s.language)
+        if s.enable_notifications:
+            self._notif_monitor.start()
+        else:
+            self._notif_monitor.stop()
+            if self._active_tab == 3:
+                self.select_tab(0)
+        self._refresh_alerts_badge()
         self.settings_applied.emit()
         padding = 6 + s.content_padding
-        self._root.setContentsMargins(padding, 6, padding, 6)
+        v_pad = 6 if self._expanded else 0
+        self._root.setContentsMargins(padding, v_pad, padding, v_pad)
         self._anim.setDuration(125 if s.snappy else 220)
         self._tab_buttons[0].setVisible(s.enable_nook)
         if not s.enable_nook and self._active_tab == 0:
             self.select_tab(1)
         self._refresh_cover_icon()
+        self._closed_title.setStyleSheet(_system_clock_style(s.clock_font_size))
         self._viz.set_config(s.visualizer_style, s.colored_visualizer)
         self._nook_tab.apply_settings(s, self._screen_width() - 36 - 2 * s.content_padding)
         self._update_closed_summary()
@@ -521,6 +618,9 @@ class NotchWindow(QWidget):
 
     def _on_hover_close_fire(self) -> None:
         if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return
+        vol_popup = getattr(self._nook_tab, "_vol_popup", None)
+        if vol_popup is not None and (vol_popup.isVisible() and (vol_popup.underMouse() or vol_popup.slider.isSliderDown())):
             return
         if not self.underMouse():
             self.set_expanded(False)
@@ -773,6 +873,13 @@ class NotchWindow(QWidget):
             details = " · ".join(filter(None, (title, self._media_state.artist, self._media_state.player_name)))
             self._closed_title.setToolTip(details if s.song_preview else "")
             self._left_badge.setToolTip(f"{details} — click to {action}" if s.song_preview else action)
+        elif self._notif_peek.isActive() and self._notif_peek_text:
+            available = self.CLOSED_W + s.width_offset - 2 * s.content_padding - 24
+            available -= self._left_badge.width() + self._viz.width()
+            self._closed_title.setText(self._closed_title.fontMetrics().elidedText(
+                self._notif_peek_text, Qt.TextElideMode.ElideRight, available
+            ))
+            self._clear_small_art("●")
         elif timer:
             self._closed_title.setText(f"{'⏱' if timer.running else 'Ⅱ'} {timer.formatted}")
             self._clear_small_art("⏱")
@@ -785,8 +892,39 @@ class NotchWindow(QWidget):
             self._clear_small_art(str(n))
         else:
             clock = self._store.settings.show_idle_clock
-            self._closed_title.setText(datetime.datetime.now().strftime("%H:%M") if clock else "NotchHub")
-            self._clear_small_art("●")
+            self._closed_title.setText(self._format_idle_clock() if clock else "NotchHub")
+            unread = self._notif_monitor.unread_count if s.enable_notifications else 0
+            self._clear_small_art(str(unread) if unread else "●")
+
+    def _format_idle_clock(self) -> str:
+        now = datetime.datetime.now()
+        if not self._store.settings.show_idle_date:
+            return now.strftime("%H:%M")
+        months = _RU_MONTHS if self._store.settings.language == "ru" else _EN_MONTHS
+        month = months[now.month - 1]
+        if self._store.settings.language == "ru":
+            return f"{now.day} {month}  {now:%H:%M}"
+        return f"{month} {now.day}  {now:%H:%M}"
+
+    def _on_notification_received(self, item: NotificationItem) -> None:
+        if self._expanded and self._active_tab == 3:
+            self._notif_monitor.mark_all_read()
+            return
+        label = item.summary or item.app_name
+        self._notif_peek_text = label
+        self._notif_peek.start(4000)
+        self._refresh_alerts_badge()
+        self._update_closed_summary()
+
+    def _clear_notif_peek(self) -> None:
+        self._notif_peek_text = ""
+        self._update_closed_summary()
+
+    def _refresh_alerts_badge(self) -> None:
+        s = self._store.settings
+        base = tr("Alerts", s.language)
+        unread = self._notif_monitor.unread_count if s.enable_notifications else 0
+        self._tab_buttons[3].setText(f"{base} · {unread}" if unread else base)
 
     def _clear_small_art(self, text: str) -> None:
         self._closed_title.setToolTip("")
@@ -821,6 +959,7 @@ class NotchWindow(QWidget):
             self._adjust.kill()
             self._adjust.waitForFinished(300)
         self._bind_screen(None)
+        self._notif_monitor.stop()
         self._mirror_tab.stop_camera()
         self._nook_tab.close_resources()
         super().closeEvent(event)

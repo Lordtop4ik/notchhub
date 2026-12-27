@@ -67,6 +67,14 @@ Scroll over the notch for volume (wpctl or pactl), hold Shift for brightness (br
 
 On GNOME Wayland, the package includes a positioning extension for GNOME Shell 45–51. Before GNOME discovers the extension on the next sign-in, NotchHub automatically uses XWayland so top-center positioning works immediately after installation without rebooting or manual flags, and preserves the working mode across in-app updates. Adjust **Top Offset** if needed. To force X11 explicitly, run `notchhub -platform xcb`.
 
+### Linux fork enhancements (GNOME Wayland / XWayland)
+
+- **Integrated into the GNOME top bar** — collapsed height matches the top panel (`28 px`), overlays at `y = 0` via XWayland (`BypassWindowManagerHint`), adds a subtle inset light-gray border along the sides and bottom, and hides the default GNOME clock while NotchHub is running (`notchhub-anchor@notchhub.local`). Requires `libxcb-cursor0` for Qt 6 XWayland (`xcb`).
+- **Date, time, and system font when idle** — displays both date and time using the GNOME interface font (`org.gnome.desktop.interface font-name`). **Settings → Appearance** includes a date toggle and a clock font size control (`10–22 px`).
+- **Desktop notifications (`Alerts` tab)** — captures incoming `org.freedesktop.Notifications.Notify` calls via `dbus-monitor` without replacing GNOME Shell. Flushes immediately on `int32 <expire_timeout>`, filters duplicate GNOME Shell forwards (`x-shell-sender`), shows unread badge and brief collapsed peek, and supports per-item dismiss and clear.
+- **Enhanced Nook calendar** — hides the `Configure khal for events` notice when `khal` is absent (still loads events when available). Adds **Week / Month** views, `‹` / `›` navigation, reset-to-today on date click and on collapse, and double-click to open `gnome-calendar --date`.
+- **Hover volume slider in the player** — speaker icon next to the Next button: click toggles mute, scroll adjusts volume, and hovering opens a floating vertical slider with jump-to-click (`wpctl` / `pactl`) without collapsing the notch.
+
 ## Build from source
 
 Run these commands from the repository root. The macOS build uses Swift 6 and the macOS SDK. The DMG script uses Finder to arrange the installer window.

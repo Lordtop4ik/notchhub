@@ -116,10 +116,9 @@ class UpdateTests(unittest.TestCase):
             self.store.settings.top_offset_px = 0
             closed = window._target_rect(False)
             expanded = window._target_rect(True)
-            self.assertEqual((closed.x(), closed.y()), (602, 32))
-            self.assertEqual(expanded.y(), 32)
+            self.assertEqual((closed.x(), closed.y()), (592, 0))
+            self.assertEqual(expanded.y(), 0)
             self.assertGreaterEqual(expanded.x(), 74)
-            # Setting 32 px should not double-offset below the 32 px GNOME bar
             self.store.settings.top_offset_px = 32
             self.assertEqual(window._target_rect(False).y(), 32)
             self.store.settings.top_offset_px = 48
@@ -262,5 +261,7 @@ class UpdateTests(unittest.TestCase):
         saved = SettingsStore().settings
         self.assertFalse(saved.show_idle_clock or saved.show_track_progress)
         dialog._idle_clock.click()
+        self.assertRegex(window._closed_title.text(), r"^[A-Za-zа-яА-Я0-9 ]+\d\d:\d\d$")
+        dialog._idle_date.click()
         self.assertRegex(window._closed_title.text(), r"^\d\d:\d\d$")
         self.assertTrue(window._nook_tab._scrubber.isHidden())
