@@ -7,7 +7,8 @@ NotchHub puts playback controls, a file tray and small widgets at the top of you
 | Platform | Download | Requirements |
 | --- | --- | --- |
 | macOS | [1.0.9 · Stable · DMG](https://github.com/Lordtop4ik/notchhub/releases/download/v1.0.9/NotchHub-macOS.dmg) | Apple silicon, macOS 14 or later |
-| Linux | [1.0.13 · Pre-release · DEB](https://github.com/Lordtop4ik/notchhub/releases/download/linux-v1.0.13/notchhub_1.0.13_all.deb) | Ubuntu or Debian with Python 3.10+ and PyQt6 |
+| Windows | [2.0.0 · Stable · EXE](https://github.com/Lordtop4ik/notchhub/releases/download/desktop-v2.0.0/NotchHub-Desktop-2.0.0-x64.exe) | Windows 10/11 x64 (unsigned installer) |
+| Linux | [2.0.0 · Stable · AppImage](https://github.com/Lordtop4ik/notchhub/releases/download/desktop-v2.0.0/NotchHub-Desktop-2.0.0-x86_64.AppImage) | x86-64 · Ubuntu 24.04 / 26.04, Debian 13 |
 
 Only the music widget is enabled in Nook on first launch. Transparency, artwork glow and download monitoring start off. You can enable each separately in Settings. Existing appearance preferences survive updates.
 
@@ -48,7 +49,28 @@ If you are on the development feed, install **1.0.9** from the DMG once. Open **
 
 Hover over a transfer for speed and downloaded bytes. If the source publishes a reliable total through macOS, the ring shows progress and the details include a percentage and estimated time remaining. For concurrent transfers, each file must have a known total. A pause alone never triggers a completion checkmark.
 
-## Linux
+## Windows and Linux · Desktop 2.0.0
+
+[NotchHub Desktop](desktop/README.md) is a separate C++20 and Qt Quick build for Windows 10/11 x64 and Linux with GNOME or KDE Plasma. It uses the macOS layout for Nook, Tray and the compact island. [Download the Windows installer or universal Linux AppImage](https://github.com/Lordtop4ik/notchhub/releases/tag/desktop-v2.0.0) for Windows x64, Ubuntu 24.04 or 26.04, or Debian 13.
+
+On Linux, close 1.0.13 before starting `notchhub-desktop`. It imports compatible settings, notes and tasks into a separate profile. You can copy the old Tray at first launch or later in **Settings → Data and version**. The original profile remains available for rollback. Check the old app's launch-at-login setting to avoid starting both panels.
+
+Upgrade from preview2 or earlier to 2.0.0 manually. Starting with preview3, open **Settings → Data and version → Check for updates**, download the package and confirm installation. Windows launches the installer. On Linux, the app replaces the AppImage at its current path. Restart the app after replacement.
+
+In Desktop 2.0.0, **Settings → General → Privacy** has separate controls for local crash reports and usage analytics. Both default to on for new profiles. Saved choices are preserved. When configured, PostHog receives usage events with a random installation ID and counts crashes if both options are on. Stack traces stay on the device.
+
+Enable **Settings → General → Hide island in full screen** to hide the island during full-screen video or games. Maximizing a window keeps the island visible.
+
+With **Settings → General → Share and Tray drop zones** enabled, drag a file onto the compact island. The left side opens the system share menu where available, or asks whether to copy the files to the clipboard. The right side adds them to Tray. New profiles enable both zones. Imports keep the previous setting. Regular files stay in place. Tray saves its own copies of temporary files and screenshot images. Removing an item leaves the original intact. Drag one or more files out of Tray to copy them into a folder or attach them in an app that accepts files.
+
+The island follows the display refresh rate during transitions, targeting 60–240 FPS. Vinyl and the visualizer are capped at 30 FPS on both AC and battery power. A static scene needs no continuous repaint. See [build, platform limits and measurement instructions](desktop/README.md).
+
+## Linux 1.0.13 archive · PyQt6
+
+[The last PyQt6 DEB](https://github.com/Lordtop4ik/notchhub/releases/tag/linux-v1.0.13) remains available for rollback. The 1.0.13 updater cannot install Desktop. Download the AppImage above to switch.
+
+<details>
+<summary>Legacy installation and features</summary>
 
 From the directory containing the downloaded package, run
 
@@ -67,7 +89,11 @@ Scroll over the notch for volume (wpctl or pactl), hold Shift for brightness (br
 
 On GNOME Wayland, the package includes a positioning extension for GNOME Shell 45–51. Before GNOME discovers the extension on the next sign-in, NotchHub automatically uses XWayland so top-center positioning works immediately after installation without rebooting or manual flags, and preserves the working mode across in-app updates. Adjust **Top Offset** if needed. To force X11 explicitly, run `notchhub -platform xcb`.
 
+</details>
+
 ## Build from source
+
+See the [Desktop build guide for Windows and Linux](desktop/README.md) for CMake, C++20 and Qt 6 requirements.
 
 Run these commands from the repository root. The macOS build uses Swift 6 and the macOS SDK. The DMG script uses Finder to arrange the installer window.
 
@@ -77,9 +103,9 @@ swift test
 ./build_dmg.sh
 ```
 
-For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.9`. Use a separate `linux-v1.0.13` pre-release for Linux. Never commit the private key.
+For maintainers, increment `CFBundleVersion` in `build_app.sh` for every update. After building the DMG, run `./Scripts/build_appcast.sh` on the Mac holding the `local.notchhub.app` Sparkle key in Keychain. Publish the exact DMG first and the matching signed `dist/appcast.xml` last under `v1.0.9`. Never commit the private key.
 
-The Linux package builder uses the Python standard library. Running the desktop app requires PyQt6 and D-Bus.
+The legacy Linux 1.0.13 package builder uses the Python standard library. Running that version requires PyQt6 and D-Bus.
 
 ```sh
 python3 -m unittest discover -s linux/tests

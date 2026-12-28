@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=NotchHub Desktop
+GenericName=Interactive top panel
+GenericName[ru]=Интерактивная верхняя панель
+Comment=Music, files, timers and notes at the top of the screen
+Comment[ru]=Музыка, файлы, таймеры и заметки у верхнего края экрана
+Exec=notchhub-desktop
+Icon=local.notchhub.NotchHub
+Terminal=false
+StartupNotify=false
+Categories=Utility;Qt;
+Actions=Settings;
+
+[Desktop Action Settings]
+Name=Settings
+Name[ru]=Настройки
+Exec=notchhub-desktop --settings

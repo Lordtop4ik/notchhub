@@ -15,13 +15,15 @@ def public_config(platform):
         "PostHogKey": (values.get("PostHogKey"), r"phc_[a-zA-Z0-9_-]+"),
         "PostHogRegion": (values.get("PostHogRegion", "eu"), "eu|us"),
     }
+    if platform == "desktop":
+        del allowed["SentryDSN"]
     result = {}
     for key, (value, pattern) in allowed.items():
         if value:
             if not re.fullmatch(pattern, value):
                 raise ValueError(f"Invalid public {key}")
             result[key] = value
-    missing = {"SentryDSN", "PostHogKey", "PostHogRegion"} - result.keys()
+    missing = allowed.keys() - result.keys()
     if missing:
         message = f"{platform} telemetry missing: {', '.join(sorted(missing))}"
         if os.environ.get("REQUIRE_TELEMETRY") == "1":
@@ -31,6 +33,10 @@ def public_config(platform):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--desktop":
+        config = public_config("desktop")
+        Path(sys.argv[2]).write_text(json.dumps(config), encoding="utf-8")
+        sys.exit(0)
     plist = Path(sys.argv[1])
     info = plistlib.loads(plist.read_bytes())
     info.update(public_config("mac"))

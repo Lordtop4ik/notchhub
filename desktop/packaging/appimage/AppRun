@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ "${1:-}" = --install-gnome-extension ]; then
+    target="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/notchhub-desktop@notchhub.local"
+    mkdir -p "$(dirname "$target")"
+    mkdir "$target" || { echo "An extension already exists at $target. No files replaced." >&2; exit 1; }
+    cp "$root/usr/share/notchhub/gnome/"* "$target/"
+    echo 'Sign out and back in, then run gnome-extensions enable notchhub-desktop@notchhub.local'
+    exit 0
+fi
+export NOTCHHUB_APPIMAGE="${APPIMAGE:-}"
+if [ ! -r /etc/fonts/fonts.conf ] && [ -z "${FONTCONFIG_FILE:-}" ]; then
+    export FONTCONFIG_FILE="$root/usr/share/notchhub/fonts.conf"
+fi
+unset QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+exec "$root/usr/bin/notchhub-desktop" "$@"

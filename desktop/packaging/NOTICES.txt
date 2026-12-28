@@ -1,0 +1,21 @@
+NotchHub Desktop for Windows uses the dynamically linked Qt 6.8.3 libraries
+(Core, GUI, Network, QML, Quick, Quick Controls, Widgets, SVG, Multimedia
+and their plugins) from The Qt Company and contributors.
+Qt is used under the GNU Lesser General Public License, version 3.
+See LGPL-3.txt and GPL-3.txt in this directory.
+
+Qt sources and third-party notices
+https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+https://doc.qt.io/qt-6/licenses-used-in-qt.html
+
+The libraries and plugins are separate files and can be replaced by compatible
+builds. Reverse engineering for debugging changes to these libraries is allowed.
+
+The compiler runtimes libgcc and libstdc++ are provided under the GNU GPL
+with the GCC Runtime Library Exception.
+https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html
+https://www.gnu.org/licenses/gcc-exception-3.1.html
+
+MinGW-w64 runtime and winpthreads sources and notices
+https://www.mingw-w64.org/
+https://github.com/mingw-w64/mingw-w64/tree/master/mingw-w64-libraries/winpthreads

@@ -14,6 +14,10 @@ Create a macOS and a Python project in Sentry and a Product Analytics project in
 
 Rebuild with `./build_app.sh` and `python3 linux/build_deb.py`. With empty values no telemetry leaves the app. Before releasing a connected Mac build, use `UPLOAD_SYMBOLS=1 ./build_app.sh` with sentry-cli authenticated through CI secrets and SENTRY_ORG and SENTRY_PROJECT set to the macOS project. Keep the matching dSYM. Check a test event in each project before distributing. Disable IP storage in Sentry. Never put private tokens into the JSON, bundle or repository.
 
+## Windows and Linux Desktop (Qt)
+
+Configure CMake from the repository with the local configuration file in place. The build runs `telemetry_config.py --desktop` and embeds only the public PostHog project key and region. Without configuration the app still records local reports. No Sentry DSN is used. To verify the integration offline, run `ctest --test-dir .build/desktop -R DiagnosticsTest --output-on-failure`. The test uses an isolated profile, a child process and a fake event transport.
+
 ## Telegram
 
 If Sentry allows custom integration alert actions, deploy worker/alerts.mjs as a Cloudflare module Worker. Bind a KV namespace as ALERTS. Set SENTRY_ORG to the organization slug. Create a bot via @BotFather and start a private chat with it. Set BOT_TOKEN and CHAT_ID as Worker secrets. Create an internal integration with the Worker URL as webhook, enable alert actions and store the integration client secret as SENTRY_SECRET in the Worker. Set up issue rules named exactly `NotchHub new`, `NotchHub regression` and `NotchHub spike` for new issues, resolved issues returning and an occurrence threshold respectively. Select the integration as the action. Test with a synthetic issue. Only the category and issue link are sent. KV suppresses repeats for 15 minutes on a best-effort basis. Run `node --test worker/alerts.test.mjs` for the offline signature and duplicate checks.
